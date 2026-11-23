@@ -71,10 +71,14 @@ async function parseRosterWorkbookSheets(buffer) {
 //   (出席、表現、堂課三組唔一定同一組日期,所以分開計,對應範本入面三組唔同闊度嘅日期欄)
 const SCORE_COL_WIDTH = 4.6;
 
-// 'YYYY-MM-DD' -> '25/3'(日/月,唔補零)
-function formatDayMonth(dateStr) {
-  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(dateStr));
-  if (!m) return String(dateStr);
+// 任何舊格式嘅日期 -> '25/3'(日/月,唔補零)
+// 支援 'YYYY-MM-DD'、'YYYY/M/D'、帶時間嘅 ISO 字串,同埋 Date 物件
+function formatDayMonth(value) {
+  if (value instanceof Date && !Number.isNaN(value.getTime())) {
+    return `${value.getDate()}/${value.getMonth() + 1}`;
+  }
+  const m = /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/.exec(String(value).trim());
+  if (!m) return String(value);
   return `${Number(m[3])}/${Number(m[2])}`;
 }
 
