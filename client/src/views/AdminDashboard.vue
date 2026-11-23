@@ -1,6 +1,7 @@
 <script setup>
 import { ref, reactive, onMounted } from 'vue';
 import http from '../api/http';
+import { downloadFile } from '../utils/download';
 import { useAuthStore } from '../stores/auth';
 
 const auth = useAuthStore();
@@ -309,6 +310,20 @@ async function deleteUser(u) {
 
 // ---- 記錄查看 ----
 const selectedRecordCsId = ref('');
+
+// 匯出 Excel:用 axios 下載,失敗會彈出伺服器嘅錯誤訊息(例如日期超出範本容量)
+const exportingId = ref(null);
+async function exportClassSubject(csId) {
+  exportingId.value = csId;
+  try {
+    const cs = classSubjects.value.find((c) => c.id === csId);
+    await downloadFile(`/admin/class-subjects/${csId}/export`, cs ? `${cs.class_name}_${cs.subject_name}.xlsx` : 'export.xlsx');
+  } catch (e) {
+    alert(e.message);
+  } finally {
+    exportingId.value = null;
+  }
+}
 const recordData = ref(null);
 const recordLoading = ref(false);
 async function loadRecords() {
@@ -469,9 +484,9 @@ async function loadRecords() {
                 </td>
                 <td><input v-model="cs.homeroom_teacher" @change="updateAssignment(cs)" style="width: 90px" /></td>
                 <td>
-                  <a :href="`/api/admin/class-subjects/${cs.id}/export`">
-                    <button class="sm">匯出</button>
-                  </a>
+                  <button class="sm" :disabled="exportingId === cs.id" @click="exportClassSubject(cs.id)">
+                    {{ exportingId === cs.id ? '匯出中...' : '匯出' }}
+                  </button>
                 </td>
                 <td><button class="sm danger" @click="deleteAssignment(cs)">刪除</button></td>
               </tr>
@@ -537,9 +552,9 @@ async function loadRecords() {
               {{ cs.class_name }} - {{ cs.subject_name }}
             </option>
           </select>
-          <a v-if="selectedRecordCsId" :href="`/api/admin/class-subjects/${selectedRecordCsId}/export`">
-            <button class="primary">匯出 Excel</button>
-          </a>
+          <button v-if="selectedRecordCsId" class="primary" :disabled="exportingId === selectedRecordCsId" @click="exportClassSubject(selectedRecordCsId)">
+            {{ exportingId === selectedRecordCsId ? '匯出中...' : '匯出 Excel' }}
+          </button>
         </div>
 
         <p v-if="recordLoading" class="muted" style="margin-top: 12px">載入緊...</p>

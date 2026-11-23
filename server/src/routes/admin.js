@@ -3,7 +3,7 @@ const multer = require('multer');
 const bcrypt = require('bcryptjs');
 const db = require('../db');
 const { authenticate, requireRole } = require('../middleware/auth');
-const { parseRosterBuffer, parseRosterWorkbookSheets, buildClassExportWorkbook } = require('../utils/excel');
+const { parseRosterBuffer, parseRosterWorkbookSheets, buildClassExportWorkbook, exportFileName, setExportHeaders } = require('../utils/excel');
 const { gatherClassExportData } = require('../utils/exportData');
 const { normalizeClassType } = require('../utils/scoring');
 
@@ -519,8 +519,7 @@ router.get(
     if (!cs) return res.status(404).json({ error: '搵唔到記錄' });
     const exportData = await gatherClassExportData(cs);
     const workbook = await buildClassExportWorkbook(exportData);
-    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    res.setHeader('Content-Disposition', `attachment; filename="export.xlsx"`);
+    setExportHeaders(res, exportFileName(exportData.className, exportData.subjectName));
     await workbook.xlsx.write(res);
     res.end();
   })

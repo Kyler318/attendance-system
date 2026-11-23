@@ -8,6 +8,10 @@ async function gatherClassExportData(classSubject) {
     .prepare('SELECT * FROM students WHERE class_id = ? AND active = 1 ORDER BY seat_no')
     .all(classSubject.class_id);
   const students = studentRows.map((s) => ({ id: s.id, seatNo: s.seat_no, name: s.name }));
+  // 連已刪除(active=0)嘅學生一齊計最大學號,匯出時佢哋嗰行會保留做空行,唔會令框架縮短
+  const maxSeatRow = await db
+    .prepare('SELECT COALESCE(MAX(seat_no), 0) AS m FROM students WHERE class_id = ?')
+    .get(classSubject.class_id);
 
   const sessionRows = await db
     .prepare(
@@ -76,6 +80,7 @@ async function gatherClassExportData(classSubject) {
     performanceMap: toMap(performanceRows),
     lessonScoreMap: toMap(lessonScoreRows),
     tests,
+    maxSeatNo: Number(maxSeatRow?.m) || 0,
   };
 }
 

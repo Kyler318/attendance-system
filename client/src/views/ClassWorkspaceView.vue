@@ -1,6 +1,7 @@
 <script setup>
-import { ref, reactive, computed, watch, onMounted } from 'vue';
-import { useRoute } from 'vue-router';
+import { ref, reactive, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue';
+import { useRoute, onBeforeRouteLeave } from 'vue-router';
+import { downloadFile } from '../utils/download';
 import http from '../api/http';
 import ScorePicker from '../components/ScorePicker.vue';
 import AttendanceStatusPicker from '../components/AttendanceStatusPicker.vue';
@@ -147,13 +148,45 @@ async function loadDaily() {
     clearMap(performanceScores);
     for (const r of perfRes.data.records) performanceScores[r.student_id] = r.score;
     clearMap(lessonScores);
+    autoLessonIds.clear();
     for (const r of lessonRes.data.records) lessonScores[r.student_id] = r.score;
   } finally {
     dailyLoading.value = false;
   }
+  // 等「缺席表現分拉做 0」等 watcher 行完先影快照,咁載入後自動調整嘅值唔會當成未儲存改動
+  await nextTick();
+  markClean();
 }
 
-watch([dailyDate, sessionType, activeTab], ([, , tab]) => {
+// ---- 未儲存提示 ----
+// 載入 / 儲存 / 刪除之後影低一份快照,同目前填緊嘅內容比較,唔同就代表有未儲存嘅改動
+const savedSnapshot = ref('');
+function currentSnapshot() {
+  return JSON.stringify([attendanceStatus, performanceScores, lessonScores, periodMode.value]);
+}
+function markClean() {
+  savedSnapshot.value = currentSnapshot();
+}
+const dailyDirty = computed(() => !dailyLoading.value && savedSnapshot.value !== '' && currentSnapshot() !== savedSnapshot.value);
+function confirmDiscard() {
+  return !dailyDirty.value || confirm('今日課堂記錄有未儲存嘅改動,確定要離開?未儲存嘅內容會遺失。');
+}
+
+let revertingSwitch = false;
+watch([dailyDate, sessionType, activeTab], ([, , tab], [oldDate, oldSession, oldTab]) => {
+  if (revertingSwitch) {
+    revertingSwitch = false;
+    return;
+  }
+  // 由「今日課堂記錄」轉日期 / 課程 / 分頁之前,有未儲存改動就先問一問,唔想走就還原返
+  if (oldTab === 'daily' && dailyDirty.value && !confirmDiscard()) {
+    revertingSwitch = true;
+    dailyDate.value = oldDate;
+    sessionType.value = oldSession;
+    activeTab.value = oldTab;
+    return;
+  }
+  if (oldTab === 'daily' && tab !== 'daily') savedSnapshot.value = '';
   if (tab === 'daily' && csId.value) loadDaily();
 });
 let skipPeriodClear = false;
@@ -163,7 +196,56 @@ watch(periodMode, () => {
     return;
   }
   clearMap(attendanceStatus);
+  // 自動補嘅堂課分(預設 100)跟住出席一齊清走,老師手動填嘅就保留
+  for (const id of autoLessonIds) delete lessonScores[id];
+  autoLessonIds.clear();
 });
+
+onBeforeRouteLeave(() => confirmDiscard());
+function onBeforeUnload(e) {
+  if (dailyDirty.value) {
+    e.preventDefault();
+    e.returnValue = '';
+  }
+}
+// Ctrl+S / ⌘+S 快速儲存
+function onKeydown(e) {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's' && activeTab.value === 'daily') {
+    e.preventDefault();
+    if (!dailySaving.value && !dailyLoading.value && !nightNotNeeded.value) saveDaily();
+  }
+}
+onMounted(() => {
+  window.addEventListener('beforeunload', onBeforeUnload);
+  window.addEventListener('keydown', onKeydown);
+});
+onBeforeUnmount(() => {
+  window.removeEventListener('beforeunload', onBeforeUnload);
+  window.removeEventListener('keydown', onKeydown);
+});
+
+// ---- 出席學生堂課分預設 100 ----
+// 老師揀咗出席(準時/遲到等)而堂課分仲係空,就自動填 100;記低邊啲係自動填,
+// 之後改返做缺席就清返自動填嘅 100,老師自己揀過嘅分就唔郁
+const DEFAULT_LESSON_SCORE = 100;
+const autoLessonIds = new Set();
+function setAttendance(studentId, status) {
+  attendanceStatus[studentId] = status;
+  const empty = !isFilled(lessonScores[studentId]);
+  if (!isAbsent(studentId)) {
+    if (empty) {
+      lessonScores[studentId] = DEFAULT_LESSON_SCORE;
+      autoLessonIds.add(studentId);
+    }
+  } else if (autoLessonIds.has(studentId)) {
+    delete lessonScores[studentId];
+    autoLessonIds.delete(studentId);
+  }
+}
+function setLessonScore(studentId, v) {
+  lessonScores[studentId] = v;
+  autoLessonIds.delete(studentId);
+}
 
 // ---- 快速填寫 ----
 const bulkAttendanceStatus = ref('');
@@ -172,7 +254,11 @@ const bulkLessonScore = ref(null);
 
 function applyBulkAttendance() {
   if (!bulkAttendanceStatus.value) return;
-  for (const s of dailyRoster.value) attendanceStatus[s.id] = bulkAttendanceStatus.value;
+  for (const s of dailyRoster.value) setAttendance(s.id, bulkAttendanceStatus.value);
+}
+// 一撳將「未點名」嘅學生設為準時,已經揀咗狀態嘅唔郁
+function markRestOnTime() {
+  for (const s of dailyRoster.value) if (!hasAttendance(s.id)) setAttendance(s.id, 'on_time');
 }
 // 套用全部表現分/堂課分嗰陣:未揀出席狀態嘅學生跳過(唔郁佢)。
 // 缺席嘅學生一律填 0:表現分會鎖死喺 0;堂課分就只係預設 0,老師之後仍然可以逐個改
@@ -188,6 +274,7 @@ function applyBulkLesson() {
   for (const s of dailyRoster.value) {
     if (!hasAttendance(s.id)) continue;
     lessonScores[s.id] = isAbsent(s.id) ? 0 : Number(bulkLessonScore.value);
+    autoLessonIds.delete(s.id);
   }
 }
 
@@ -269,6 +356,7 @@ async function saveDaily() {
     }
     await Promise.all(tasks);
     dailyMsg.value = `已儲存:${saved.join('、')}`;
+    markClean();
   } catch (e) {
     dailyErr.value = e.response?.data?.error || '儲存失敗,請重試';
   } finally {
@@ -290,7 +378,9 @@ async function deleteDaily() {
     clearMap(attendanceStatus);
     clearMap(performanceScores);
     clearMap(lessonScores);
+    autoLessonIds.clear();
     dailyMsg.value = `已刪除 ${dailyDate.value} 呢日嘅記錄`;
+    markClean();
   } catch (e) {
     dailyErr.value = e.response?.data?.error || '刪除失敗,請重試';
   } finally {
@@ -366,7 +456,20 @@ watch(activeTab, (tab) => {
   if (tab === 'tests' && csId.value) loadTests();
 });
 
-const exportUrl = computed(() => `/api/teacher/class-subjects/${csId.value}/export`);
+const exportUrl = computed(() => `/teacher/class-subjects/${csId.value}/export`);
+const exporting = ref(false);
+const exportErr = ref('');
+async function doExport() {
+  exportErr.value = '';
+  exporting.value = true;
+  try {
+    await downloadFile(exportUrl.value, `${info.value?.class_name || ''}_${info.value?.subject_name || ''}.xlsx`);
+  } catch (e) {
+    exportErr.value = e.message || '匯出失敗,請重試';
+  } finally {
+    exporting.value = false;
+  }
+}
 
 onMounted(async () => {
   // class_type(普中/職中)會影響單節出席「遲到」嘅分數,要先攞返班級資訊先可以攞啱嘅 meta
@@ -486,6 +589,9 @@ onMounted(async () => {
               <option v-for="opt in attendanceStatusOptions" :key="opt.status" :value="opt.status">{{ opt.label }}</option>
             </select>
             <button class="sm" @click="applyBulkAttendance">套用全部</button>
+            <button class="sm" :disabled="dailyStats.unmarked === 0" @click="markRestOnTime" title="只會改未揀出席狀態嘅學生">
+              <AppIcon name="check" size="sm" />未點名設為準時
+            </button>
           </div>
           <div class="divider" />
           <div class="field-group">
@@ -503,7 +609,7 @@ onMounted(async () => {
           <span><i class="swatch row-present" />已點名(出席)</span>
           <span><i class="swatch row-absent-work" />缺席但有做堂</span>
           <span><i class="swatch row-absent" />缺席</span>
-          <span class="muted">未揀出席狀態之前唔可以評分</span>
+          <span class="muted">揀咗出席,堂課分會預設 100 · 未揀出席之前唔可以評分 · Ctrl+S 儲存</span>
         </div>
 
         <div v-if="dailyLoading" class="loading-rows">
@@ -526,11 +632,11 @@ onMounted(async () => {
                 <td class="num seat" data-label="學號">{{ s.seat_no }}</td>
                 <td class="name-cell" data-label="姓名">{{ s.name }}</td>
                 <td data-label="出席狀態">
-                  <AttendanceStatusPicker v-model="attendanceStatus[s.id]" :options="attendanceStatusOptions" />
+                  <AttendanceStatusPicker :model-value="attendanceStatus[s.id]" :options="attendanceStatusOptions" @update:model-value="(v) => setAttendance(s.id, v)" />
                 </td>
                 <td class="num att-score" data-label="出席分">{{ attendanceStatus[s.id] ? scoreOf(attendanceStatus[s.id]) : '–' }}</td>
                 <td data-label="表現分"><ScorePicker v-model="performanceScores[s.id]" label="表現分" :presets="meta.presetScores" :disabled="performanceLocked(s.id)" /></td>
-                <td data-label="堂課分"><ScorePicker v-model="lessonScores[s.id]" label="堂課分" :presets="meta.presetScores" :disabled="lessonLocked(s.id)" /></td>
+                <td data-label="堂課分"><ScorePicker :model-value="lessonScores[s.id]" @update:model-value="(v) => setLessonScore(s.id, v)" label="堂課分" :presets="meta.presetScores" :disabled="lessonLocked(s.id)" /></td>
               </tr>
             </tbody>
           </table>
@@ -544,6 +650,7 @@ onMounted(async () => {
             <div v-if="dailyErr" class="msg err" role="alert"><AppIcon name="alert" size="sm" />{{ dailyErr }}</div>
             <div v-else-if="dailyMsg" class="msg ok" role="status"><AppIcon name="checkCircle" size="sm" />{{ dailyMsg }}</div>
             <div v-else class="msg">
+              <span v-if="dailyDirty" class="dirty"><i />未儲存</span>
               出席 <b class="num">{{ dailyStats.marked }}/{{ dailyStats.total }}</b>
               <span class="sep" />表現分 <b class="num">{{ dailyStats.perf }}/{{ dailyStats.total }}</b>
               <span class="sep" />堂課分 <b class="num">{{ dailyStats.lesson }}</b>
@@ -618,7 +725,10 @@ onMounted(async () => {
           匯出呢個班級/科目嘅完整點名及評分表,格式同學校原本嘅「交分」範本一致,可以直接交比科組。
         </p>
       </div>
-      <a :href="exportUrl" class="btn primary lg"><AppIcon name="download" size="sm" />匯出 Excel</a>
+      <button class="primary lg" :disabled="exporting" @click="doExport">
+        <AppIcon name="download" size="sm" />{{ exporting ? '匯出中...' : '匯出 Excel' }}
+      </button>
+      <div v-if="exportErr" class="error-box" style="flex-basis: 100%"><AppIcon name="alert" size="sm" />{{ exportErr }}</div>
     </section>
   </div>
 </template>
@@ -706,6 +816,8 @@ tbody tr.row-absent .att-score { color: var(--danger); }
 .msg b { color: var(--text); }
 .msg.err { color: var(--danger-dark); font-weight: 500; }
 .msg.ok { color: var(--success); font-weight: 500; }
+.dirty { display: inline-flex; align-items: center; gap: 5px; margin-right: 8px; padding: 2px 9px; border-radius: 999px; background: var(--accent-bg); color: var(--accent); font-size: 12.5px; font-weight: 600; }
+.dirty i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 .sep { width: 1px; height: 14px; background: var(--border-strong); margin: 0 6px; }
 
 /* ---------- 大測 ---------- */

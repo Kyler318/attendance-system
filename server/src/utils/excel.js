@@ -69,6 +69,27 @@ async function parseRosterWorkbookSheets(buffer) {
 // 版面對齊學校原本嘅範本:「26-27上普中各班分紙(交分使用).xlsx」
 // attendanceDates / performanceDates / lessonDates: 各自獨立、已排序嘅日期字串陣列 (YYYY-MM-DD)
 //   (出席、表現、堂課三組唔一定同一組日期,所以分開計,對應範本入面三組唔同闊度嘅日期欄)
+const SCORE_COL_WIDTH = 4.6;
+
+// 'YYYY-MM-DD' -> '25/3'(日/月,唔補零)
+function formatDayMonth(dateStr) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(dateStr));
+  if (!m) return String(dateStr);
+  return `${Number(m[3])}/${Number(m[2])}`;
+}
+
+// 匯出檔名:「班級_科目.xlsx」,去走 Windows 檔名唔接受嘅字元
+function exportFileName(className, subjectName) {
+  const base = [className, subjectName].filter(Boolean).join('_') || '匯出';
+  return `${base.replace(/[\\/:*?"<>|]/g, '_').trim()}.xlsx`;
+}
+
+// 設定下載標頭,支援中文檔名(RFC 5987),舊瀏覽器就用 ASCII 後備名
+function setExportHeaders(res, fileName) {
+  res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  res.setHeader('Content-Disposition', `attachment; filename="export.xlsx"; filename*=UTF-8''${encodeURIComponent(fileName)}`);
+}
+
 function sanitizeSheetName(name) {
   const cleaned = String(name || '').replace(/[\\/*?:[\]]/g, '_').trim().slice(0, 31);
   return cleaned || '工作表';
@@ -86,6 +107,7 @@ async function buildClassExportWorkbook({
   performanceMap,
   lessonScoreMap,
   tests,
+  maxSeatNo,
 }) {
   attendanceDates = attendanceDates || [];
   performanceDates = performanceDates || [];
@@ -131,67 +153,106 @@ async function buildClassExportWorkbook({
   sheet.getCell(2, performanceStart).value = subjectName || '';
   sheet.getCell(2, testCol).value = `導師:${homeroomTeacher || ''}`;
 
-  // Row 4: 日期欄 (未用到嘅欄喺範本入面本身就係空,唔使特登清)
-  const writeDates = (startCol, dateList) => {
-    dateList.forEach((d, i) => {
-      sheet.getCell(4, startCol + i).value = d;
-    });
-  };
-  writeDates(attendanceStart, attendanceDates);
-  writeDates(performanceStart, performanceDates);
-  writeDates(lessonStart, lessonDates);
-
-  // 學生列數同範本原有嘅 30 行唔一定啱好對得上,要調整
-  if (students.length > templateStudentRows) {
-    // 範本每 5 行有一條較粗嘅分組線(第 5/10/15... 行底部),逐行複製對應嗰個位置嘅樣式,
-    // 等超過 30 人嘅班都可以維持返呢個分組樣式,唔會成排都變埋同一種粗線
-    const extra = students.length - templateStudentRows;
-    for (let i = 0; i < extra; i += 1) {
-      const newRowNum = headerRows + templateStudentRows + 1 + i;
-      const bandPos = (templateStudentRows + i) % 5;
-      const srcRow = sheet.getRow(headerRows + 1 + bandPos);
-      const dstRow = sheet.getRow(newRowNum);
-      dstRow.height = srcRow.height;
-      srcRow.eachCell({ includeEmpty: true }, (cell, colNumber) => {
-        dstRow.getCell(colNumber).style = cell.style;
-      });
+  // 分數 / 日期格:範本本身好窄(約 3 字元)兼且有「0_ 」數字格式(尾部預留空位),
+  // 「100」或者日期放唔落就會顯示 ###。統一調闊少少、去走尾部空位,再開「縮小以適合欄寬」,
+  // 保證任何分數都唔會變 ###,而且唔會破壞範本原有嘅邊框同字型
+  const scoreRanges = [
+    [attendanceStart, attendanceAvgCol - 1],
+    [performanceStart, performanceAvgCol - 1],
+    [lessonStart, lessonAvgCol - 1],
+  ];
+  for (const [from, to] of scoreRanges) {
+    for (let c = from; c <= to; c += 1) {
+      const col = sheet.getColumn(c);
+      if (!col.width || col.width < SCORE_COL_WIDTH) col.width = SCORE_COL_WIDTH;
     }
-  } else if (students.length < templateStudentRows) {
-    // exceljs 嘅 spliceRows() 喺刪走「一直去到最尾」嗰段列時有 bug(唔會真正刪走),
-    // 所以呢度直接截斷內部 _rows 陣列,移除多餘嘅空白學生列,等匯出檔案乾淨,冇多餘 #DIV/0! 錯誤
-    const lastUsedRow = headerRows + students.length;
-    sheet._rows.length = lastUsedRow;
+  }
+  // exceljs 嘅儲存格會共用同一個 style 物件,要先複製一份先改,唔係會連帶改到其他格
+  const fitCell = (cell, numFmt) => {
+    cell.style = { ...cell.style };
+    cell.numFmt = numFmt;
+    cell.alignment = { ...(cell.alignment || {}), horizontal: 'center', vertical: 'middle', shrinkToFit: true, wrapText: false };
+  };
+
+  // Row 4: 日期欄,格式統一為「日/月」(例如 25/3),用文字寫入,喺任何 Excel 地區設定都顯示一樣
+  const writeDates = (startCol, endCol, dateList) => {
+    for (let c = startCol; c <= endCol; c += 1) {
+      const cell = sheet.getCell(4, c);
+      const d = dateList[c - startCol];
+      cell.value = d ? formatDayMonth(d) : null;
+      fitCell(cell, '@');
+    }
+  };
+  writeDates(attendanceStart, attendanceAvgCol - 1, attendanceDates);
+  writeDates(performanceStart, performanceAvgCol - 1, performanceDates);
+  writeDates(lessonStart, lessonAvgCol - 1, lessonDates);
+
+  // 學生按學號擺入對應嗰行(學號 1 = 第 5 行),咁已刪除 / 轉走嘅學生嗰行會保留做空行,
+  // 範本 30 行嘅框架同學號次序都唔會亂。學號唔正常(重複/非正整數)先退返順序排列
+  const seatsValid =
+    students.every((s) => Number.isInteger(s.seatNo) && s.seatNo >= 1) &&
+    new Set(students.map((s) => s.seatNo)).size === students.length;
+  const placed = students.map((s, idx) => ({ student: s, slot: seatsValid ? s.seatNo : idx + 1 }));
+  const maxSlot = Math.max(templateStudentRows, seatsValid ? Number(maxSeatNo) || 0 : 0, ...placed.map((p) => p.slot));
+  const lastRow = headerRows + maxSlot;
+
+  // 超過範本 30 行就向下延伸:範本每 5 行有一條較粗嘅分組線,逐行複製對應位置嘅樣式
+  for (let slot = templateStudentRows + 1; slot <= maxSlot; slot += 1) {
+    const bandPos = (slot - 1) % 5;
+    const srcRow = sheet.getRow(headerRows + 1 + bandPos);
+    const dstRow = sheet.getRow(headerRows + slot);
+    dstRow.height = srcRow.height;
+    srcRow.eachCell({ includeEmpty: true }, (cell, colNumber) => {
+      dstRow.getCell(colNumber).style = { ...cell.style };
+    });
   }
 
   const colLetter = (col) => sheet.getColumn(col).letter;
-  students.forEach((student, idx) => {
-    const r = headerRows + 1 + idx;
-    sheet.getCell(r, 1).value = student.seatNo;
-    sheet.getCell(r, 2).value = student.name;
+  const latestTest = tests && tests.length ? tests[tests.length - 1] : null;
+  const bySlot = new Map(placed.map((p) => [p.slot, p.student]));
 
-    const writeScores = (startCol, dateList, dataMap) => {
-      dateList.forEach((d, i) => {
-        const val = dataMap.get(d)?.get(student.id);
-        sheet.getCell(r, startCol + i).value = val === undefined || val === null ? null : val;
-      });
+  for (let slot = 1; slot <= maxSlot; slot += 1) {
+    const r = headerRows + slot;
+    const student = bySlot.get(slot);
+    // 學號欄:有學生就用佢嘅學號;空行(已刪除學生)照樣顯示行號,保持框架完整
+    sheet.getCell(r, 1).value = student ? student.seatNo : seatsValid ? slot : null;
+    sheet.getCell(r, 2).value = student ? student.name : null;
+
+    const writeScores = (startCol, endCol, dateList, dataMap) => {
+      for (let c = startCol; c <= endCol; c += 1) {
+        const cell = sheet.getCell(r, c);
+        const d = dateList[c - startCol];
+        const val = student && d ? dataMap.get(d)?.get(student.id) : undefined;
+        cell.value = val === undefined || val === null ? null : val;
+        fitCell(cell, 'General');
+      }
     };
-    writeScores(attendanceStart, attendanceDates, attendanceMap);
-    writeScores(performanceStart, performanceDates, performanceMap);
-    writeScores(lessonStart, lessonDates, lessonScoreMap);
+    writeScores(attendanceStart, attendanceAvgCol - 1, attendanceDates, attendanceMap);
+    writeScores(performanceStart, performanceAvgCol - 1, performanceDates, performanceMap);
+    writeScores(lessonStart, lessonAvgCol - 1, lessonDates, lessonScoreMap);
 
-    const writeAverage = (avgCol, startCol, count) => {
+    // 平均分:每行(包括空行)都保留公式,用 IFERROR 包住,冇分嘅行顯示空白而唔係 #DIV/0!,
+    // 老師之後喺 Excel 手動補分,平均分都會自動計
+    const writeAverage = (avgCol, startCol) => {
       const c = sheet.getCell(r, avgCol);
-      c.value = count === 0 ? null : { formula: `AVERAGE(${colLetter(startCol)}${r}:${colLetter(avgCol - 1)}${r})` };
+      c.style = { ...c.style };
+      c.value = { formula: `IFERROR(AVERAGE(${colLetter(startCol)}${r}:${colLetter(avgCol - 1)}${r}),"")` };
+      c.alignment = { ...(c.alignment || {}), shrinkToFit: true };
     };
-    writeAverage(attendanceAvgCol, attendanceStart, attendanceDates.length);
-    writeAverage(performanceAvgCol, performanceStart, performanceDates.length);
-    writeAverage(lessonAvgCol, lessonStart, lessonDates.length);
+    writeAverage(attendanceAvgCol, attendanceStart);
+    writeAverage(performanceAvgCol, performanceStart);
+    writeAverage(lessonAvgCol, lessonStart);
 
-    const latestTest = tests && tests.length ? tests[tests.length - 1] : null;
-    sheet.getCell(r, testCol).value = latestTest ? latestTest.scores.get(student.id) ?? null : null;
-  });
+    const testCell = sheet.getCell(r, testCol);
+    testCell.style = { ...testCell.style };
+    testCell.value = student && latestTest ? latestTest.scores.get(student.id) ?? null : null;
+    testCell.alignment = { ...(testCell.alignment || {}), shrinkToFit: true };
+  }
+
+  // 範本以下如果有殘留嘅多餘列,清走
+  if (sheet._rows.length > lastRow) sheet._rows.length = lastRow;
 
   return workbook;
 }
 
-module.exports = { parseRosterBuffer, parseRosterWorkbookSheets, buildClassExportWorkbook };
+module.exports = { parseRosterBuffer, parseRosterWorkbookSheets, buildClassExportWorkbook, exportFileName, setExportHeaders };

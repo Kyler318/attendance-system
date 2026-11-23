@@ -2,7 +2,7 @@ const express = require('express');
 const db = require('../db');
 const { authenticate, requireRole, requireClassSubjectAccess } = require('../middleware/auth');
 const { scoreFor, statusOptions, PRESET_SCORES } = require('../utils/scoring');
-const { buildClassExportWorkbook } = require('../utils/excel');
+const { buildClassExportWorkbook, exportFileName, setExportHeaders } = require('../utils/excel');
 const { gatherClassExportData } = require('../utils/exportData');
 
 const router = express.Router();
@@ -403,8 +403,7 @@ router.get(
   h(async (req, res) => {
     const exportData = await gatherClassExportData(req.classSubject);
     const workbook = await buildClassExportWorkbook(exportData);
-    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    res.setHeader('Content-Disposition', `attachment; filename="export.xlsx"`);
+    setExportHeaders(res, exportFileName(exportData.className, exportData.subjectName));
     await workbook.xlsx.write(res);
     res.end();
   })
