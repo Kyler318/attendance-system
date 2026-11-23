@@ -4,6 +4,7 @@ import { useRoute } from 'vue-router';
 import http from '../api/http';
 import ScorePicker from '../components/ScorePicker.vue';
 import AttendanceStatusPicker from '../components/AttendanceStatusPicker.vue';
+import AppIcon from '../components/AppIcon.vue';
 
 const route = useRoute();
 const csId = computed(() => route.params.id);
@@ -14,9 +15,9 @@ const meta = ref({ presetScores: [100, 80, 60, 40], singleStatusOptions: [], dou
 
 const activeTab = ref('daily');
 const tabs = [
-  { key: 'daily', label: '今日課堂記錄' },
-  { key: 'tests', label: '大測' },
-  { key: 'export', label: '匯出 Excel' },
+  { key: 'daily', label: '今日課堂記錄', icon: 'clipboard' },
+  { key: 'tests', label: '大測', icon: 'award' },
+  { key: 'export', label: '匯出 Excel', icon: 'file' },
 ];
 
 function todayStr() {
@@ -84,6 +85,26 @@ function rowClass(studentId) {
   if (!isAbsent(studentId)) return 'row-present';
   return Number(lessonScores[studentId]) > 0 ? 'row-absent-work' : '';
 }
+
+// 頂部統計:準時 / 遲到(含部分出席)/ 缺席 / 未點名 + 表現分、堂課分已填人數
+function isFilled(v) {
+  return v !== undefined && v !== null && v !== '';
+}
+const dailyStats = computed(() => {
+  const st = { total: dailyRoster.value.length, onTime: 0, late: 0, absent: 0, unmarked: 0, perf: 0, lesson: 0 };
+  for (const s of dailyRoster.value) {
+    const a = attendanceStatus[s.id];
+    if (!a) st.unmarked++;
+    else if (a === 'on_time') st.onTime++;
+    else if (a === 'absent') st.absent++;
+    else st.late++;
+    if (isFilled(performanceScores[s.id])) st.perf++;
+    if (isFilled(lessonScores[s.id])) st.lesson++;
+  }
+  st.marked = st.total - st.unmarked;
+  st.pct = st.total ? Math.round((st.marked / st.total) * 100) : 0;
+  return st;
+});
 
 function clearMap(map) {
   Object.keys(map).forEach((k) => delete map[k]);
@@ -363,177 +384,381 @@ onMounted(async () => {
 
 <template>
   <div class="page">
-    <div class="row">
-      <h2 style="margin: 0">{{ info?.class_name }} - {{ info?.subject_name }}</h2>
-      <span class="muted" v-if="info">{{ info.class_type === 'vocational' ? '職中' : '普中' }}</span>
-      <span class="muted" v-if="info?.homeroom_teacher">導師:{{ info.homeroom_teacher }}</span>
-      <span class="muted">共 {{ roster.length }} 位學生</span>
-    </div>
-
-    <div class="tabs">
-      <button v-for="t in tabs" :key="t.key" :class="{ active: activeTab === t.key }" @click="activeTab = t.key">
-        {{ t.label }}
-      </button>
-    </div>
-
-    <!-- 今日課堂記錄:出席 / 表現分 / 堂課分 合併一齊填 -->
-    <div v-if="activeTab === 'daily'" class="card" style="display: flex; flex-direction: column; gap: 14px">
-      <div class="row">
-        <label class="field-group">
-          <span class="label">日期</span>
-          <input type="date" v-model="dailyDate" />
-        </label>
-        <label class="field-group">
-          <span class="label">課程</span>
-          <select v-model="sessionType">
-            <option value="day">日間課程{{ dayExists ? '(已點名)' : '' }}</option>
-            <option value="night">夜間課程(選填){{ nightExists ? '(已點名)' : '' }}</option>
-          </select>
-        </label>
-        <label class="field-group">
-          <span class="label">堂數</span>
-          <select v-model="periodMode" :disabled="nightNotNeeded">
-            <option value="single">單課</option>
-            <option value="double">連續兩節</option>
-          </select>
-        </label>
-        <div class="spacer" />
-        <router-link :to="{ name: 'class-draw', params: { id: csId }, query: { date: dailyDate } }">
-          <button>🎯 抽籤轉盤</button>
-        </router-link>
-        <button class="danger" :disabled="dailySaving || dailyLoading" @click="deleteDaily">刪除呢日記錄</button>
-        <button class="primary" :disabled="dailySaving || dailyLoading || nightNotNeeded" @click="saveDaily">
-          {{ dailySaving ? '儲存中...' : '儲存全部記錄' }}
-        </button>
+    <!-- 頁首:班級資料 -->
+    <header class="ws-header">
+      <router-link :to="{ name: 'home' }" class="back-link"><AppIcon name="chevronLeft" size="sm" />返回班級列表</router-link>
+      <div class="row" style="gap: 10px; align-items: baseline">
+        <h1 class="page-title">{{ info?.class_name || '…' }}<span class="title-sep">·</span>{{ info?.subject_name }}</h1>
       </div>
+      <div class="row meta-row">
+        <span class="badge brand" v-if="info">{{ info.class_type === 'vocational' ? '職中' : '普中' }}</span>
+        <span class="badge neutral" v-if="info?.homeroom_teacher">導師:{{ info.homeroom_teacher }}</span>
+        <span class="badge neutral"><AppIcon name="users" size="sm" />共 {{ roster.length }} 位學生</span>
+      </div>
+    </header>
 
-      <div v-if="nightNotNeeded" class="success-box">呢日日間課程全部學生都點到名,夜間課程唔使再點名。</div>
-      <div v-else-if="sessionType === 'night'" class="muted">
-        夜間課程係選填,冇夜間課程可以唔使理。{{
+    <nav class="tabs" role="tablist" aria-label="課堂功能">
+      <button
+        v-for="t in tabs"
+        :key="t.key"
+        role="tab"
+        :aria-selected="activeTab === t.key"
+        :class="{ active: activeTab === t.key }"
+        @click="activeTab = t.key"
+      >
+        <AppIcon :name="t.icon" size="sm" />{{ t.label }}
+      </button>
+    </nav>
+
+    <!-- ================= 今日課堂記錄 ================= -->
+    <template v-if="activeTab === 'daily'">
+      <!-- 設定列 -->
+      <section class="card controls">
+        <div class="control">
+          <span class="control-label"><AppIcon name="calendar" size="sm" />日期</span>
+          <input type="date" v-model="dailyDate" aria-label="日期" />
+        </div>
+        <div class="control">
+          <span class="control-label">課程</span>
+          <div class="segmented" role="radiogroup" aria-label="課程">
+            <button :class="{ active: sessionType === 'day' }" :aria-checked="sessionType === 'day'" role="radio" @click="sessionType = 'day'">
+              <AppIcon name="sun" size="sm" />日間<i v-if="dayExists" class="done-dot" title="已點名" />
+            </button>
+            <button :class="{ active: sessionType === 'night' }" :aria-checked="sessionType === 'night'" role="radio" @click="sessionType = 'night'">
+              <AppIcon name="moon" size="sm" />夜間(選填)<i v-if="nightExists" class="done-dot" title="已點名" />
+            </button>
+          </div>
+        </div>
+        <div class="control">
+          <span class="control-label">堂數</span>
+          <div class="segmented" role="radiogroup" aria-label="堂數">
+            <button :class="{ active: periodMode === 'single' }" :aria-checked="periodMode === 'single'" role="radio" :disabled="nightNotNeeded" @click="periodMode = 'single'">單課</button>
+            <button :class="{ active: periodMode === 'double' }" :aria-checked="periodMode === 'double'" role="radio" :disabled="nightNotNeeded" @click="periodMode = 'double'">連續兩節</button>
+          </div>
+        </div>
+        <div class="spacer" />
+        <div class="row" style="gap: 8px">
+          <router-link :to="{ name: 'class-draw', params: { id: csId }, query: { date: dailyDate } }" class="btn">
+            <AppIcon name="target" size="sm" />抽籤轉盤
+          </router-link>
+          <button class="danger-ghost" :disabled="dailySaving || dailyLoading" @click="deleteDaily">
+            <AppIcon name="trash" size="sm" />刪除呢日記錄
+          </button>
+        </div>
+      </section>
+
+      <div v-if="nightNotNeeded" class="success-box"><AppIcon name="checkCircle" size="sm" />呢日日間課程全部學生都點到名,夜間課程唔使再點名。</div>
+      <div v-else-if="sessionType === 'night'" class="info-box">
+        <AppIcon name="info" size="sm" />
+        <span>夜間課程係選填,冇夜間課程可以唔使理。{{
           dayExists
             ? `日間已點到名嘅 ${roster.length - dailyRoster.length} 位學生唔使再點,下面淨係列出日間未點到嘅 ${dailyRoster.length} 位。`
             : '呢日日間未點名,所以列出全班學生。'
-        }}
+        }}</span>
       </div>
 
-      <div v-if="!nightNotNeeded" class="toolbar">
-        <span class="label" style="font-weight: 600; color: var(--text)">快速填寫:</span>
-        <div class="field-group">
-          <select v-model="bulkAttendanceStatus" style="min-width: 150px">
-            <option value="" disabled>出席狀態</option>
-            <option v-for="opt in attendanceStatusOptions" :key="opt.status" :value="opt.status">{{ opt.label }}</option>
-          </select>
-          <button class="sm" @click="applyBulkAttendance">套用全部出席</button>
+      <!-- 統計 -->
+      <section v-if="!nightNotNeeded" class="stats">
+        <div class="stat progress-stat">
+          <div class="stat-top">
+            <span class="stat-label">點名進度</span>
+            <span class="stat-value num">{{ dailyStats.marked }}<small>/{{ dailyStats.total }}</small></span>
+          </div>
+          <div class="bar" role="progressbar" :aria-valuenow="dailyStats.pct" aria-valuemin="0" aria-valuemax="100">
+            <span class="bar-ok" :style="{ width: (dailyStats.total ? (dailyStats.onTime / dailyStats.total) * 100 : 0) + '%' }" />
+            <span class="bar-warn" :style="{ width: (dailyStats.total ? (dailyStats.late / dailyStats.total) * 100 : 0) + '%' }" />
+            <span class="bar-bad" :style="{ width: (dailyStats.total ? (dailyStats.absent / dailyStats.total) * 100 : 0) + '%' }" />
+          </div>
         </div>
-        <div class="divider" />
-        <div class="field-group">
-          <input type="number" min="0" max="100" placeholder="表現分" v-model="bulkPerformanceScore" style="width: 80px" />
-          <button class="sm" @click="applyBulkPerformance">套用全部表現分</button>
+        <div class="stat tone-ok"><span class="stat-label"><i class="dot" />準時</span><span class="stat-value num">{{ dailyStats.onTime }}</span></div>
+        <div class="stat tone-warn"><span class="stat-label"><i class="dot" />遲到</span><span class="stat-value num">{{ dailyStats.late }}</span></div>
+        <div class="stat tone-bad"><span class="stat-label"><i class="dot" />缺席</span><span class="stat-value num">{{ dailyStats.absent }}</span></div>
+        <div class="stat tone-none"><span class="stat-label"><i class="dot" />未點名</span><span class="stat-value num">{{ dailyStats.unmarked }}</span></div>
+      </section>
+
+      <!-- 學生名單 -->
+      <section v-if="!nightNotNeeded" class="card roster-card">
+        <div class="toolbar quick">
+          <span class="quick-title"><AppIcon name="zap" size="sm" />快速填寫</span>
+          <div class="field-group">
+            <select v-model="bulkAttendanceStatus" aria-label="快速填寫出席狀態" style="min-width: 150px">
+              <option value="" disabled>出席狀態</option>
+              <option v-for="opt in attendanceStatusOptions" :key="opt.status" :value="opt.status">{{ opt.label }}</option>
+            </select>
+            <button class="sm" @click="applyBulkAttendance">套用全部</button>
+          </div>
+          <div class="divider" />
+          <div class="field-group">
+            <input type="number" min="0" max="100" placeholder="表現分" aria-label="快速填寫表現分" v-model="bulkPerformanceScore" class="num" style="width: 84px" />
+            <button class="sm" @click="applyBulkPerformance">套用全部</button>
+          </div>
+          <div class="divider" />
+          <div class="field-group">
+            <input type="number" min="0" max="100" placeholder="堂課分" aria-label="快速填寫堂課分" v-model="bulkLessonScore" class="num" style="width: 84px" />
+            <button class="sm" @click="applyBulkLesson">套用全部</button>
+          </div>
         </div>
-        <div class="divider" />
-        <div class="field-group">
-          <input type="number" min="0" max="100" placeholder="堂課分" v-model="bulkLessonScore" style="width: 80px" />
-          <button class="sm" @click="applyBulkLesson">套用全部堂課分</button>
+
+        <div class="legend">
+          <span><i class="swatch row-present" />已點名(出席)</span>
+          <span><i class="swatch row-absent-work" />缺席但有做堂</span>
+          <span><i class="swatch row-absent" />缺席</span>
+          <span class="muted">未揀出席狀態之前唔可以評分</span>
+        </div>
+
+        <div v-if="dailyLoading" class="loading-rows">
+          <div v-for="i in 6" :key="i" class="skeleton-row" />
+        </div>
+        <div v-else class="table-wrap roster-wrap">
+          <table class="roster-table">
+            <thead>
+              <tr>
+                <th>學號</th>
+                <th style="text-align: left">姓名</th>
+                <th>出席狀態</th>
+                <th>出席分</th>
+                <th>表現分</th>
+                <th>堂課分</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="s in dailyRoster" :key="s.id" :class="rowClass(s.id) || (hasAttendance(s.id) ? 'row-absent' : '')">
+                <td class="num seat" data-label="學號">{{ s.seat_no }}</td>
+                <td class="name-cell" data-label="姓名">{{ s.name }}</td>
+                <td data-label="出席狀態">
+                  <AttendanceStatusPicker v-model="attendanceStatus[s.id]" :options="attendanceStatusOptions" />
+                </td>
+                <td class="num att-score" data-label="出席分">{{ attendanceStatus[s.id] ? scoreOf(attendanceStatus[s.id]) : '–' }}</td>
+                <td data-label="表現分"><ScorePicker v-model="performanceScores[s.id]" label="表現分" :presets="meta.presetScores" :disabled="performanceLocked(s.id)" /></td>
+                <td data-label="堂課分"><ScorePicker v-model="lessonScores[s.id]" label="堂課分" :presets="meta.presetScores" :disabled="lessonLocked(s.id)" /></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- 固定底部儲存列 -->
+      <div class="save-bar" v-if="!nightNotNeeded">
+        <div class="save-inner">
+          <div class="save-info">
+            <div v-if="dailyErr" class="msg err" role="alert"><AppIcon name="alert" size="sm" />{{ dailyErr }}</div>
+            <div v-else-if="dailyMsg" class="msg ok" role="status"><AppIcon name="checkCircle" size="sm" />{{ dailyMsg }}</div>
+            <div v-else class="msg">
+              出席 <b class="num">{{ dailyStats.marked }}/{{ dailyStats.total }}</b>
+              <span class="sep" />表現分 <b class="num">{{ dailyStats.perf }}/{{ dailyStats.total }}</b>
+              <span class="sep" />堂課分 <b class="num">{{ dailyStats.lesson }}</b>
+            </div>
+          </div>
+          <button class="primary lg" :disabled="dailySaving || dailyLoading || nightNotNeeded" @click="saveDaily">
+            <AppIcon name="save" size="sm" />{{ dailySaving ? '儲存中...' : '儲存全部記錄' }}
+          </button>
         </div>
       </div>
+      <div v-else-if="dailyErr || dailyMsg" :class="dailyErr ? 'error-box' : 'success-box'">{{ dailyErr || dailyMsg }}</div>
+    </template>
 
-      <div v-if="dailyErr" class="error-box">{{ dailyErr }}</div>
-      <div v-if="dailyMsg" class="success-box">{{ dailyMsg }}</div>
-
-      <p v-if="dailyLoading" class="muted">載入緊...</p>
-      <div v-if="!dailyLoading && !nightNotNeeded" class="legend">
-        <span><i class="swatch row-present" />已點名(出席)</span>
-        <span><i class="swatch row-absent-work" />缺席但有做堂</span>
+    <!-- ================= 大測 ================= -->
+    <section v-else-if="activeTab === 'tests'" class="card stack">
+      <div class="row create-test">
+        <h2 class="section-title">新增測驗</h2>
+        <div class="spacer" />
+        <input v-model="newTestName" placeholder="測驗名稱" aria-label="測驗名稱" />
+        <input type="date" v-model="newTestDate" aria-label="測驗日期" />
+        <button class="primary" @click="createTest"><AppIcon name="plus" size="sm" />新增測驗</button>
       </div>
-      <div v-if="!dailyLoading && !nightNotNeeded" class="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>學號</th>
-              <th style="text-align: left">姓名</th>
-              <th>出席狀態</th>
-              <th>出席分</th>
-              <th>表現分</th>
-              <th>堂課分</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="s in dailyRoster" :key="s.id" :class="rowClass(s.id)">
-              <td>{{ s.seat_no }}</td>
-              <td class="name-cell">{{ s.name }}</td>
-              <td>
-                <AttendanceStatusPicker v-model="attendanceStatus[s.id]" :options="attendanceStatusOptions" />
-              </td>
-              <td>{{ attendanceStatus[s.id] ? scoreOf(attendanceStatus[s.id]) : '-' }}</td>
-              <td><ScorePicker v-model="performanceScores[s.id]" :presets="meta.presetScores" :disabled="performanceLocked(s.id)" /></td>
-              <td><ScorePicker v-model="lessonScores[s.id]" :presets="meta.presetScores" :disabled="lessonLocked(s.id)" /></td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    </div>
+      <div v-if="testErr" class="error-box"><AppIcon name="alert" size="sm" />{{ testErr }}</div>
 
-    <!-- 大測 -->
-    <div v-else-if="activeTab === 'tests'" class="card">
-      <div class="row" style="margin-bottom: 12px">
-        <input v-model="newTestName" placeholder="測驗名稱" />
-        <input type="date" v-model="newTestDate" />
-        <button class="primary" @click="createTest">新增測驗</button>
-      </div>
-      <div v-if="testErr" class="error-box">{{ testErr }}</div>
-
-      <p v-if="testsLoading" class="muted">載入緊...</p>
-      <div v-else class="row" style="margin-bottom: 12px; flex-wrap: wrap">
-        <button
-          v-for="t in tests"
-          :key="t.id"
-          :class="{ primary: selectedTestId === t.id }"
-          @click="selectTest(t.id)"
-        >
-          {{ t.name }} ({{ t.date }})
-        </button>
-        <span v-if="tests.length === 0" class="muted">未有測驗,請先新增</span>
+      <div>
+        <h2 class="section-title" style="margin-bottom: 10px">揀測驗</h2>
+        <p v-if="testsLoading" class="muted">載入緊...</p>
+        <div v-else class="test-list">
+          <button
+            v-for="t in tests"
+            :key="t.id"
+            :class="['test-chip', { active: selectedTestId === t.id }]"
+            :aria-pressed="selectedTestId === t.id"
+            @click="selectTest(t.id)"
+          >
+            <span class="test-name">{{ t.name }}</span>
+            <span class="test-date num">{{ t.date }}</span>
+          </button>
+          <span v-if="tests.length === 0" class="muted">未有測驗,請先新增</span>
+        </div>
       </div>
 
       <template v-if="selectedTestId">
-        <div v-if="testMsg" class="success-box" style="margin-bottom: 8px">{{ testMsg }}</div>
+        <div v-if="testMsg" class="success-box"><AppIcon name="checkCircle" size="sm" />{{ testMsg }}</div>
         <p v-if="testScoresLoading" class="muted">載入緊...</p>
         <div v-else class="table-wrap">
           <table>
             <thead><tr><th>學號</th><th style="text-align: left">姓名</th><th>分數</th></tr></thead>
             <tbody>
               <tr v-for="s in roster" :key="s.id">
-                <td>{{ s.seat_no }}</td>
+                <td class="num seat">{{ s.seat_no }}</td>
                 <td class="name-cell">{{ s.name }}</td>
-                <td><ScorePicker v-model="testScores[s.id]" :presets="meta.presetScores" /></td>
+                <td><ScorePicker v-model="testScores[s.id]" label="測驗分數" :presets="meta.presetScores" /></td>
               </tr>
             </tbody>
           </table>
         </div>
-        <button class="primary" style="margin-top: 12px" :disabled="testScoresSaving" @click="saveTestScores">
-          儲存測驗分數
-        </button>
+        <div class="row" style="justify-content: flex-end">
+          <button class="primary lg" :disabled="testScoresSaving" @click="saveTestScores">
+            <AppIcon name="save" size="sm" />{{ testScoresSaving ? '儲存中...' : '儲存測驗分數' }}
+          </button>
+        </div>
       </template>
-    </div>
+    </section>
 
-    <!-- 匯出 -->
-    <div v-else-if="activeTab === 'export'" class="card">
-      <p>匯出呢個班級/科目嘅完整點名及評分表,格式同學校原本嘅「交分」範本一致,可以直接交比科組。</p>
-      <a :href="exportUrl">
-        <button class="primary">匯出 Excel</button>
-      </a>
-    </div>
+    <!-- ================= 匯出 ================= -->
+    <section v-else-if="activeTab === 'export'" class="card export-card">
+      <div class="export-icon"><AppIcon name="file" /></div>
+      <div class="export-body">
+        <h2 class="section-title">匯出 Excel 交分表</h2>
+        <p class="muted" style="font-size: 14px; margin: 6px 0 0">
+          匯出呢個班級/科目嘅完整點名及評分表,格式同學校原本嘅「交分」範本一致,可以直接交比科組。
+        </p>
+      </div>
+      <a :href="exportUrl" class="btn primary lg"><AppIcon name="download" size="sm" />匯出 Excel</a>
+    </section>
   </div>
 </template>
 
 <style scoped>
-tbody tr.row-present td { background: #bbf7d0; }
-tbody tr.row-present td:first-child { box-shadow: inset 4px 0 0 #16a34a; }
-tbody tr.row-absent-work td { background: #fed7aa; }
-tbody tr.row-absent-work td:first-child { box-shadow: inset 4px 0 0 #ea580c; }
-.legend { display: flex; gap: 18px; font-size: 13px; color: var(--text-dim); }
+/* ---------- 頁首 ---------- */
+.ws-header { display: flex; flex-direction: column; gap: 8px; }
+.back-link {
+  display: inline-flex; align-items: center; gap: 4px; width: fit-content;
+  font-size: 13px; font-weight: 500; color: var(--text-dim); text-decoration: none;
+}
+.back-link:hover { color: var(--primary); }
+.title-sep { margin: 0 10px; color: var(--text-faint); font-weight: 400; }
+.meta-row { gap: 8px; }
+
+/* ---------- 設定列 ---------- */
+.controls { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 18px; padding: 16px 18px; }
+.control { display: flex; flex-direction: column; gap: 6px; }
+.control-label { display: inline-flex; align-items: center; gap: 5px; font-size: 12.5px; font-weight: 600; color: var(--text-dim); }
+.control .segmented { padding: 3px; }
+.control .segmented button { gap: 5px; }
+.done-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--success); display: inline-block; margin-left: 2px; }
+
+/* ---------- 統計 ---------- */
+.stats { display: grid; grid-template-columns: 2fr repeat(4, 1fr); gap: 12px; }
+.stat {
+  background: var(--card-bg); border: 1px solid var(--border); border-radius: var(--radius);
+  padding: 14px 16px; display: flex; flex-direction: column; justify-content: space-between; gap: 6px;
+  box-shadow: var(--shadow);
+}
+.stat-top { display: flex; justify-content: space-between; align-items: baseline; }
+.stat-label { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 500; color: var(--text-dim); }
+.stat-value { font-size: 26px; font-weight: 600; line-height: 1.1; }
+.stat-value small { font-size: 15px; color: var(--text-faint); font-weight: 500; }
+.dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+.tone-ok .dot { background: var(--success); }
+.tone-ok .stat-value { color: var(--success); }
+.tone-warn .dot { background: var(--accent); }
+.tone-warn .stat-value { color: var(--accent); }
+.tone-bad .dot { background: var(--danger); }
+.tone-bad .stat-value { color: var(--danger); }
+.tone-none .dot { background: var(--border-strong); }
+.bar { display: flex; height: 8px; border-radius: 999px; background: #e5ecea; overflow: hidden; }
+.bar span { height: 100%; transition: width .35s var(--ease); }
+.bar-ok { background: var(--success); }
+.bar-warn { background: #e59a2f; }
+.bar-bad { background: var(--danger); }
+
+/* ---------- 名單 ---------- */
+.roster-card { display: flex; flex-direction: column; gap: 14px; padding: 16px; }
+.quick-title { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; font-size: 14px; color: var(--accent); }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 13px; color: var(--text-dim); }
 .legend span { display: inline-flex; align-items: center; gap: 6px; }
-.swatch { display: inline-block; width: 14px; height: 14px; border-radius: 3px; }
-.swatch.row-present { background: #bbf7d0; box-shadow: inset 3px 0 0 #16a34a; }
-.swatch.row-absent-work { background: #fed7aa; box-shadow: inset 3px 0 0 #ea580c; }
+.legend .muted { margin-left: auto; font-size: 12.5px; }
+.swatch { display: inline-block; width: 14px; height: 14px; border-radius: 4px; border: 1px solid var(--border); }
+.swatch.row-present { background: var(--success-bg); box-shadow: inset 3px 0 0 var(--success); }
+.swatch.row-absent-work { background: var(--accent-bg); box-shadow: inset 3px 0 0 #ea580c; }
+.swatch.row-absent { background: #fff; box-shadow: inset 3px 0 0 var(--danger); }
+
+.roster-wrap { max-height: none; }
+.seat { color: var(--text-faint); width: 64px; }
+.att-score { font-weight: 600; width: 72px; }
+tbody tr.row-present td { background: var(--success-bg); }
+tbody tr.row-present td:first-child { box-shadow: inset 4px 0 0 var(--success); }
+tbody tr.row-absent-work td { background: var(--accent-bg); }
+tbody tr.row-absent-work td:first-child { box-shadow: inset 4px 0 0 #ea580c; }
+tbody tr.row-absent td:first-child { box-shadow: inset 4px 0 0 var(--danger); }
+tbody tr.row-absent .att-score { color: var(--danger); }
+
+.loading-rows { display: flex; flex-direction: column; gap: 8px; }
+.skeleton-row { height: 48px; border-radius: var(--radius-sm); background: linear-gradient(90deg, #f1f5f4, #e5ecea, #f1f5f4); background-size: 200% 100%; animation: shimmer 1.2s infinite linear; }
+@keyframes shimmer { to { background-position: -200% 0; } }
+
+/* ---------- 底部儲存列 ---------- */
+.save-bar {
+  position: sticky; bottom: 12px; z-index: 10;
+  background: rgba(255, 255, 255, .96); backdrop-filter: blur(8px);
+  border: 1px solid var(--border); border-radius: var(--radius);
+  box-shadow: var(--shadow-lg);
+  padding: 10px 12px 10px 18px;
+}
+.save-inner { display: flex; align-items: center; gap: 14px; }
+.save-info { flex: 1; min-width: 0; }
+.msg { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 14px; color: var(--text-dim); }
+.msg b { color: var(--text); }
+.msg.err { color: var(--danger-dark); font-weight: 500; }
+.msg.ok { color: var(--success); font-weight: 500; }
+.sep { width: 1px; height: 14px; background: var(--border-strong); margin: 0 6px; }
+
+/* ---------- 大測 ---------- */
+.stack { display: flex; flex-direction: column; gap: 18px; }
+.create-test { padding-bottom: 18px; border-bottom: 1px solid var(--border); }
+.test-list { display: flex; flex-wrap: wrap; gap: 8px; }
+.test-chip { flex-direction: column; align-items: flex-start; gap: 0; min-height: 52px; padding: 6px 14px; }
+.test-name { font-weight: 600; }
+.test-date { font-size: 12px; color: var(--text-faint); }
+.test-chip.active { background: var(--primary); border-color: var(--primary); color: #fff; }
+.test-chip.active .test-date { color: rgba(255, 255, 255, .8); }
+
+/* ---------- 匯出 ---------- */
+.export-card { display: flex; align-items: center; gap: 18px; flex-wrap: wrap; }
+.export-icon { display: grid; place-items: center; width: 52px; height: 52px; border-radius: 14px; background: var(--success-bg); color: var(--success); }
+.export-icon .icon { width: 26px; height: 26px; }
+.export-body { flex: 1; min-width: 240px; }
+
+/* ---------- 響應式 ---------- */
+@media (max-width: 900px) {
+  .stats { grid-template-columns: repeat(4, 1fr); }
+  .progress-stat { grid-column: 1 / -1; }
+}
+@media (max-width: 760px) {
+  .controls { align-items: stretch; }
+  .controls .spacer { display: none; }
+  .legend .muted { margin-left: 0; }
+  .stat { padding: 10px 12px; }
+  .stat-value { font-size: 22px; }
+
+  /* 名單變卡片 */
+  .roster-wrap { border: none; background: transparent; overflow: visible; }
+  .roster-table { min-width: 0; background: transparent; }
+  .roster-table thead { display: none; }
+  .roster-table, .roster-table tbody { display: block; }
+  .roster-table tr {
+    display: grid; grid-template-columns: auto 1fr auto; gap: 8px 10px; align-items: center;
+    padding: 12px 14px; margin-bottom: 10px;
+    border: 1px solid var(--border); border-radius: var(--radius-sm); background: #fff;
+  }
+  .roster-table td { display: block; padding: 0; border: none; text-align: left; background: transparent !important; box-shadow: none !important; white-space: normal; }
+  .roster-table tr.row-present { background: var(--success-bg); box-shadow: inset 4px 0 0 var(--success); }
+  .roster-table tr.row-absent-work { background: var(--accent-bg); box-shadow: inset 4px 0 0 #ea580c; }
+  .roster-table tr.row-absent { box-shadow: inset 4px 0 0 var(--danger); }
+  .roster-table td.seat { width: auto; }
+  .roster-table td.att-score { width: auto; text-align: right; }
+  .roster-table td.att-score::before { content: '出席分 '; font-family: var(--font-sans); font-weight: 400; font-size: 12px; color: var(--text-faint); }
+  .roster-table td:nth-child(3), .roster-table td:nth-child(5), .roster-table td:nth-child(6) { grid-column: 1 / -1; overflow-x: auto; order: 1; }
+  .roster-table td:nth-child(5)::before, .roster-table td:nth-child(6)::before {
+    content: attr(data-label); display: block; font-size: 12px; color: var(--text-faint); margin-bottom: 4px;
+  }
+  .save-bar { bottom: 8px; padding: 10px; }
+  .save-inner { flex-direction: column; align-items: stretch; gap: 8px; }
+  .save-inner .primary { width: 100%; }
+}
 </style>
