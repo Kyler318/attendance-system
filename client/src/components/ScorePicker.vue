@@ -6,13 +6,20 @@ const props = defineProps({
   presets: { type: Array, default: () => [100, 80, 60, 40] },
   disabled: { type: Boolean, default: false },
   label: { type: String, default: '分數' },
+  // clearable:多一個「留空」掣;blank:目前係咪老師揀咗留空(用嚟高亮個掣)
+  clearable: { type: Boolean, default: false },
+  blank: { type: Boolean, default: false },
 });
-const emit = defineEmits(['update:modelValue']);
+const emit = defineEmits(['update:modelValue', 'clear']);
 
 const isCustom = computed(() => props.modelValue !== null && props.modelValue !== undefined && !props.presets.includes(props.modelValue));
 
 function pick(v) {
   emit('update:modelValue', v);
+}
+function clear() {
+  emit('update:modelValue', null);
+  emit('clear');
 }
 function onCustomInput(e) {
   const v = e.target.value === '' ? null : Number(e.target.value);
@@ -34,6 +41,18 @@ function onCustomInput(e) {
         @click="pick(p)"
       >
         {{ p }}
+      </button>
+      <button
+        v-if="clearable"
+        type="button"
+        class="blank-btn"
+        :disabled="disabled"
+        :aria-pressed="blank"
+        :class="{ active: blank }"
+        title="留空,唔填任何分數"
+        @click="clear"
+      >
+        留空
       </button>
     </div>
     <input
@@ -82,6 +101,9 @@ function onCustomInput(e) {
   font-weight: 600;
 }
 .seg button.active:hover { background: var(--primary-dark); color: #fff; }
+.seg button.blank-btn { font-size: 12.5px; min-width: 44px; }
+.seg button.blank-btn.active { background: var(--text-dim); color: #fff; }
+.seg button.blank-btn.active:hover { background: var(--text); color: #fff; }
 .custom {
   width: 64px;
   min-height: 34px;

@@ -171,7 +171,8 @@ router.post(
 );
 
 // ---- 表現分 / 堂課分 (共用邏輯) ----
-function makeScoreEndpoints(table) {
+// allowBlank:score 傳 null 代表老師揀咗「留空」,會刪走嗰日嗰個學生嘅記錄(堂課分用)
+function makeScoreEndpoints(table, { allowBlank = false } = {}) {
   router.get(
     `/class-subjects/:id/${table}`,
     requireClassSubjectAccess,
@@ -192,6 +193,7 @@ function makeScoreEndpoints(table) {
       const { date, records } = req.body || {};
       if (!date || !Array.isArray(records)) return res.status(400).json({ error: '參數不完整' });
       for (const r of records) {
+        if (allowBlank && r.score === null) continue;
         if (typeof r.score !== 'number' || r.score < 0 || r.score > 100) {
           return res.status(400).json({ error: '分數必須係 0-100 之間嘅數字' });
         }
@@ -202,8 +204,12 @@ function makeScoreEndpoints(table) {
        ON CONFLICT(class_subject_id, student_id, date)
        DO UPDATE SET score = excluded.score, updated_by = excluded.updated_by, updated_at = now()::text`
       );
+      const remove = db.prepare(`DELETE FROM ${table} WHERE class_subject_id = ? AND student_id = ? AND date = ?`);
       const tx = db.transaction(async () => {
-        for (const r of records) await upsert.run(req.classSubject.id, r.studentId, date, r.score, req.user.id);
+        for (const r of records) {
+          if (r.score === null) await remove.run(req.classSubject.id, r.studentId, date);
+          else await upsert.run(req.classSubject.id, r.studentId, date, r.score, req.user.id);
+        }
       });
       await tx();
       res.json({ ok: true });
@@ -211,7 +217,7 @@ function makeScoreEndpoints(table) {
   );
 }
 makeScoreEndpoints('performance_scores');
-makeScoreEndpoints('lesson_scores');
+makeScoreEndpoints('lesson_scores', { allowBlank: true });
 
 // 刪除某一日嘅記錄(日間/夜間出席 + 表現分 + 堂課分 一齊刪,對應「今日課堂記錄」個合併畫面),不可還原
 router.delete(

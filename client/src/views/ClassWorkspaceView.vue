@@ -149,6 +149,7 @@ async function loadDaily() {
     for (const r of perfRes.data.records) performanceScores[r.student_id] = r.score;
     clearMap(lessonScores);
     autoLessonIds.clear();
+    blankLessonIds.clear();
     for (const r of lessonRes.data.records) lessonScores[r.student_id] = r.score;
   } finally {
     dailyLoading.value = false;
@@ -162,7 +163,7 @@ async function loadDaily() {
 // 載入 / 儲存 / 刪除之後影低一份快照,同目前填緊嘅內容比較,唔同就代表有未儲存嘅改動
 const savedSnapshot = ref('');
 function currentSnapshot() {
-  return JSON.stringify([attendanceStatus, performanceScores, lessonScores, periodMode.value]);
+  return JSON.stringify([attendanceStatus, performanceScores, lessonScores, periodMode.value, [...blankLessonIds].sort()]);
 }
 function markClean() {
   savedSnapshot.value = currentSnapshot();
@@ -199,6 +200,7 @@ watch(periodMode, () => {
   // 自動補嘅堂課分(預設 100)跟住出席一齊清走,老師手動填嘅就保留
   for (const id of autoLessonIds) delete lessonScores[id];
   autoLessonIds.clear();
+  blankLessonIds.clear();
 });
 
 onBeforeRouteLeave(() => confirmDiscard());
@@ -229,11 +231,13 @@ onBeforeUnmount(() => {
 // 之後改返做缺席就清返自動填嘅 100,老師自己揀過嘅分就唔郁
 const DEFAULT_LESSON_SCORE = 100;
 const autoLessonIds = new Set();
+// 老師特登揀「留空」嘅學生:唔會再被自動填 100,儲存時會刪走嗰日已有嘅堂課分
+const blankLessonIds = reactive(new Set());
 function setAttendance(studentId, status) {
   attendanceStatus[studentId] = status;
   const empty = !isFilled(lessonScores[studentId]);
   if (!isAbsent(studentId)) {
-    if (empty) {
+    if (empty && !blankLessonIds.has(studentId)) {
       lessonScores[studentId] = DEFAULT_LESSON_SCORE;
       autoLessonIds.add(studentId);
     }
@@ -245,6 +249,12 @@ function setAttendance(studentId, status) {
 function setLessonScore(studentId, v) {
   lessonScores[studentId] = v;
   autoLessonIds.delete(studentId);
+  if (isFilled(v)) blankLessonIds.delete(studentId);
+}
+function markLessonBlank(studentId) {
+  delete lessonScores[studentId];
+  autoLessonIds.delete(studentId);
+  blankLessonIds.add(studentId);
 }
 
 // ---- 快速填寫 ----
@@ -275,6 +285,7 @@ function applyBulkLesson() {
     if (!hasAttendance(s.id)) continue;
     lessonScores[s.id] = isAbsent(s.id) ? 0 : Number(bulkLessonScore.value);
     autoLessonIds.delete(s.id);
+    blankLessonIds.delete(s.id);
   }
 }
 
@@ -300,13 +311,15 @@ async function saveDaily() {
   const attPlan = buildCategoryPlan(attendanceStatus, '出席狀態');
   const perfPlan = buildCategoryPlan(performanceScores, '表現分');
   const lessonPlan = buildCategoryPlan(lessonScores, '堂課分', { requireComplete: false });
+  const lessonBlanks = dailyRoster.value.filter((s) => blankLessonIds.has(s.id) && !isFilled(lessonScores[s.id]));
+  const lessonSkip = lessonPlan.skip && lessonBlanks.length === 0;
 
   const errors = [attPlan, perfPlan, lessonPlan].filter((p) => p.error).map((p) => p.error);
   if (errors.length > 0) {
     dailyErr.value = errors.join('; ');
     return;
   }
-  if (attPlan.skip && perfPlan.skip && lessonPlan.skip) {
+  if (attPlan.skip && perfPlan.skip && lessonSkip) {
     dailyErr.value = '請至少填寫一種分數先可以儲存';
     return;
   }
@@ -346,8 +359,12 @@ async function saveDaily() {
           .then(() => saved.push('表現分'))
       );
     }
-    if (!lessonPlan.skip) {
-      const records = lessonPlan.touched.map((s) => ({ studentId: s.id, score: lessonScores[s.id] }));
+    if (!lessonSkip) {
+      // 留空嘅學生傳 null,伺服器會刪走佢嗰日嘅堂課分
+      const records = [
+        ...lessonPlan.touched.map((s) => ({ studentId: s.id, score: lessonScores[s.id] })),
+        ...lessonBlanks.map((s) => ({ studentId: s.id, score: null })),
+      ];
       tasks.push(
         http
           .post(`/teacher/class-subjects/${csId.value}/lesson_scores`, { date: dailyDate.value, records })
@@ -379,6 +396,7 @@ async function deleteDaily() {
     clearMap(performanceScores);
     clearMap(lessonScores);
     autoLessonIds.clear();
+    blankLessonIds.clear();
     dailyMsg.value = `已刪除 ${dailyDate.value} 呢日嘅記錄`;
     markClean();
   } catch (e) {
@@ -636,7 +654,7 @@ onMounted(async () => {
                 </td>
                 <td class="num att-score" data-label="出席分">{{ attendanceStatus[s.id] ? scoreOf(attendanceStatus[s.id]) : '–' }}</td>
                 <td data-label="表現分"><ScorePicker v-model="performanceScores[s.id]" label="表現分" :presets="meta.presetScores" :disabled="performanceLocked(s.id)" /></td>
-                <td data-label="堂課分"><ScorePicker :model-value="lessonScores[s.id]" @update:model-value="(v) => setLessonScore(s.id, v)" label="堂課分" :presets="meta.presetScores" :disabled="lessonLocked(s.id)" /></td>
+                <td data-label="堂課分"><ScorePicker :model-value="lessonScores[s.id]" @update:model-value="(v) => setLessonScore(s.id, v)" @clear="markLessonBlank(s.id)" clearable :blank="blankLessonIds.has(s.id)" label="堂課分" :presets="meta.presetScores" :disabled="lessonLocked(s.id)" /></td>
               </tr>
             </tbody>
           </table>
