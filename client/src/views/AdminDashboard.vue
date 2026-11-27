@@ -2,6 +2,7 @@
 import { ref, reactive, onMounted } from 'vue';
 import http from '../api/http';
 import { downloadFile } from '../utils/download';
+import RecordsViewer from '../components/RecordsViewer.vue';
 import { useAuthStore } from '../stores/auth';
 
 const auth = useAuthStore();
@@ -308,9 +309,6 @@ async function deleteUser(u) {
   }
 }
 
-// ---- 記錄查看 ----
-const selectedRecordCsId = ref('');
-
 // 匯出 Excel:用 axios 下載,失敗會彈出伺服器嘅錯誤訊息(例如日期超出範本容量)
 const exportingId = ref(null);
 async function exportClassSubject(csId) {
@@ -322,18 +320,6 @@ async function exportClassSubject(csId) {
     alert(e.message);
   } finally {
     exportingId.value = null;
-  }
-}
-const recordData = ref(null);
-const recordLoading = ref(false);
-async function loadRecords() {
-  if (!selectedRecordCsId.value) return;
-  recordLoading.value = true;
-  try {
-    const { data } = await http.get(`/admin/class-subjects/${selectedRecordCsId.value}/records`);
-    recordData.value = data;
-  } finally {
-    recordLoading.value = false;
   }
 }
 </script>
@@ -544,47 +530,7 @@ async function loadRecords() {
 
     <!-- 記錄查看 -->
     <template v-else-if="section === 'records'">
-      <div class="card">
-        <div class="row">
-          <select v-model="selectedRecordCsId" @change="loadRecords">
-            <option value="" disabled>選擇班級 / 科目</option>
-            <option v-for="cs in classSubjects" :key="cs.id" :value="cs.id">
-              {{ cs.class_name }} - {{ cs.subject_name }}
-            </option>
-          </select>
-          <button v-if="selectedRecordCsId" class="primary" :disabled="exportingId === selectedRecordCsId" @click="exportClassSubject(selectedRecordCsId)">
-            {{ exportingId === selectedRecordCsId ? '匯出中...' : '匯出 Excel' }}
-          </button>
-        </div>
-
-        <p v-if="recordLoading" class="muted" style="margin-top: 12px">載入緊...</p>
-        <div v-else-if="recordData" style="overflow-x: auto; margin-top: 12px">
-          <table>
-            <thead>
-              <tr>
-                <th>學號</th>
-                <th>姓名</th>
-                <th v-for="d in recordData.dates" :key="'a' + d">出席 {{ d }}</th>
-                <th v-for="d in recordData.dates" :key="'p' + d">表現 {{ d }}</th>
-                <th v-for="d in recordData.dates" :key="'l' + d">堂課 {{ d }}</th>
-                <th v-for="t in recordData.tests" :key="'t' + t.id">{{ t.name }}</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="s in recordData.students" :key="s.id">
-                <td>{{ s.seatNo }}</td>
-                <td>{{ s.name }}</td>
-                <td v-for="d in recordData.dates" :key="'a' + d">{{ recordData.attendance[d]?.[s.id] ?? '' }}</td>
-                <td v-for="d in recordData.dates" :key="'p' + d">{{ recordData.performance[d]?.[s.id] ?? '' }}</td>
-                <td v-for="d in recordData.dates" :key="'l' + d">{{ recordData.lessonScore[d]?.[s.id] ?? '' }}</td>
-                <td v-for="t in recordData.tests" :key="'t' + t.id">{{ t.scores[s.id] ?? '' }}</td>
-              </tr>
-            </tbody>
-          </table>
-          <p v-if="recordData.students.length === 0" class="muted">呢個班級未有花名冊,請先上傳。</p>
-          <p v-if="recordData.dates.length === 0 && recordData.tests.length === 0" class="muted">呢個班級/科目暫時未有任何記錄。</p>
-        </div>
-      </div>
+      <RecordsViewer :class-subjects="classSubjects" :exporting-id="exportingId" @export="exportClassSubject" />
     </template>
   </div>
 </template>
