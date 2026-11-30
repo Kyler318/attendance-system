@@ -4,7 +4,7 @@ const bcrypt = require('bcryptjs');
 const db = require('../db');
 const { authenticate, requireRole } = require('../middleware/auth');
 const { parseRosterBuffer, parseRosterWorkbookSheets, buildClassExportWorkbook, exportFileName, setExportHeaders } = require('../utils/excel');
-const { gatherClassExportData } = require('../utils/exportData');
+const { gatherClassExportData, buildRecordsPayload } = require('../utils/exportData');
 const { normalizeClassType } = require('../utils/scoring');
 
 const router = express.Router();
@@ -492,23 +492,7 @@ router.get(
   h(async (req, res) => {
     const cs = await db.prepare('SELECT * FROM class_subjects WHERE id = ?').get(req.params.id);
     if (!cs) return res.status(404).json({ error: '搵唔到記錄' });
-    const data = await gatherClassExportData(cs);
-    const mapToObj = (map) => {
-      const out = {};
-      for (const [date, inner] of map.entries()) out[date] = Object.fromEntries(inner.entries());
-      return out;
-    };
-    res.json({
-      className: data.className,
-      subjectName: data.subjectName,
-      homeroomTeacher: data.homeroomTeacher,
-      students: data.students,
-      dates: data.dates,
-      attendance: mapToObj(data.attendanceMap),
-      performance: mapToObj(data.performanceMap),
-      lessonScore: mapToObj(data.lessonScoreMap),
-      tests: data.tests.map((t) => ({ id: t.id, name: t.name, date: t.date, scores: Object.fromEntries(t.scores.entries()) })),
-    });
+    res.json(await buildRecordsPayload(cs));
   })
 );
 

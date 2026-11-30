@@ -3,7 +3,7 @@ const db = require('../db');
 const { authenticate, requireRole, requireClassSubjectAccess } = require('../middleware/auth');
 const { scoreFor, statusOptions, PRESET_SCORES } = require('../utils/scoring');
 const { buildClassExportWorkbook, exportFileName, setExportHeaders } = require('../utils/excel');
-const { gatherClassExportData } = require('../utils/exportData');
+const { gatherClassExportData, buildRecordsPayload } = require('../utils/exportData');
 
 const router = express.Router();
 
@@ -399,6 +399,15 @@ router.post(
     });
     await tx();
     res.json({ ok: true });
+  })
+);
+
+// ---- 查看記錄(只可以睇自己任教嘅班,由 requireClassSubjectAccess 把關)----
+router.get(
+  '/class-subjects/:id/records',
+  requireClassSubjectAccess,
+  h(async (req, res) => {
+    res.json(await buildRecordsPayload(req.classSubject));
   })
 );
 

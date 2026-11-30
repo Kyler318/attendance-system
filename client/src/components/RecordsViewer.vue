@@ -6,11 +6,15 @@ import AppIcon from './AppIcon.vue';
 const props = defineProps({
   classSubjects: { type: Array, default: () => [] },
   exportingId: { type: [Number, String], default: null },
+  // 老師用:'/teacher';管理員用:'/admin'
+  apiBase: { type: String, default: '/admin' },
+  // 老師喺班級工作區用:固定一個班級/科目,唔顯示下拉選單同匯出掣
+  fixedId: { type: [Number, String], default: null },
 });
 const emit = defineEmits(['export']);
 
 const STORE_KEY = 'admin.records.csId';
-const csId = ref('');
+const csId = ref(props.fixedId ?? '');
 const data = ref(null);
 const loading = ref(false);
 const loadErr = ref('');
@@ -25,7 +29,7 @@ const views = [
   { key: 'attendance', label: '出席', icon: 'checkCircle' },
   { key: 'performance', label: '表現', icon: 'award' },
   { key: 'lessonScore', label: '堂課', icon: 'book' },
-  { key: 'tests', label: '測驗', icon: 'file' },
+  { key: 'tests', label: '大測', icon: 'file' },
 ];
 
 // 下拉選單按班級分組,方便搵
@@ -44,7 +48,7 @@ async function load() {
   loading.value = true;
   loadErr.value = '';
   try {
-    const res = await http.get(`/admin/class-subjects/${csId.value}/records`);
+    const res = await http.get(`${props.apiBase}/class-subjects/${csId.value}/records`);
     data.value = res.data;
     month.value = 'all';
   } catch (e) {
@@ -55,10 +59,14 @@ async function load() {
   }
 }
 watch(csId, (v) => {
-  try { localStorage.setItem(STORE_KEY, String(v)); } catch { /* ignore */ }
+  if (!props.fixedId) {
+    try { localStorage.setItem(STORE_KEY, String(v)); } catch { /* ignore */ }
+  }
   load();
 });
+watch(() => props.fixedId, (v) => { if (v) csId.value = v; });
 onMounted(() => {
+  if (props.fixedId) return load();
   let saved = null;
   try { saved = localStorage.getItem(STORE_KEY); } catch { /* ignore */ }
   if (saved) {
@@ -68,7 +76,7 @@ onMounted(() => {
 });
 // 父組件嘅 classSubjects 遲啲先載入完,到時再試還原上次揀嘅班
 watch(() => props.classSubjects.length, () => {
-  if (csId.value) return;
+  if (csId.value || props.fixedId) return;
   let saved = null;
   try { saved = localStorage.getItem(STORE_KEY); } catch { /* ignore */ }
   const id = Number(saved);
@@ -178,6 +186,7 @@ const overall = computed(() => {
     perf: collect('performance'),
     lesson: collect('lessonScore'),
     tests: data.value.tests.length,
+    test: avg(data.value.tests.flatMap((t) => all.map((s) => (t.scores[s.id] ?? null) === null ? null : Number(t.scores[s.id])))),
   };
 });
 
@@ -202,7 +211,11 @@ const isEmpty = computed(() => data.value && data.value.dates.length === 0 && da
 
 <template>
   <div class="records">
-    <div class="card picker-card">
+    <div v-if="fixedId" class="fixed-bar">
+      <input v-model="search" type="search" placeholder="搜尋學生姓名或學號" aria-label="搜尋學生" />
+      <button class="ghost" :disabled="loading" @click="load">重新整理</button>
+    </div>
+    <div v-else class="card picker-card">
       <div class="picker">
         <div class="field-group grow">
           <label class="label" for="rec-cs">班級 / 科目</label>
@@ -229,7 +242,7 @@ const isEmpty = computed(() => data.value && data.value.dates.length === 0 && da
 
     <div v-if="!csId" class="card empty-state">
       <AppIcon name="clipboard" />
-      <p>喺上面揀一個班級 / 科目,就可以睇到佢嘅出席、表現、堂課同測驗記錄。</p>
+      <p>喺上面揀一個班級 / 科目,就可以睇到佢嘅出席、表現、堂課同大測記錄。</p>
     </div>
 
     <div v-else-if="loading" class="card"><div class="skeleton" v-for="i in 5" :key="i" /></div>
@@ -242,7 +255,7 @@ const isEmpty = computed(() => data.value && data.value.dates.length === 0 && da
         <div class="stat"><span class="stat-label">平均出席分</span><span class="stat-val num" :class="tone(overall.att)">{{ fmt(overall.att) }}</span></div>
         <div class="stat"><span class="stat-label">平均表現分</span><span class="stat-val num" :class="tone(overall.perf)">{{ fmt(overall.perf) }}</span></div>
         <div class="stat"><span class="stat-label">平均堂課分</span><span class="stat-val num" :class="tone(overall.lesson)">{{ fmt(overall.lesson) }}</span></div>
-        <div class="stat"><span class="stat-label">測驗</span><span class="stat-val num">{{ overall.tests }}</span></div>
+        <div class="stat"><span class="stat-label">大測平均<template v-if="overall.tests">({{ overall.tests }} 次)</template></span><span class="stat-val num" :class="tone(overall.test)">{{ fmt(overall.test) }}</span></div>
       </div>
 
       <div v-if="data.students.length === 0" class="info-box">呢個班級未有花名冊,請先喺「班級 / 科目 / 指派」上傳。</div>
@@ -280,7 +293,7 @@ const isEmpty = computed(() => data.value && data.value.dates.length === 0 && da
                 <th class="sortable" @click="sortBy('absent')">缺席次數 {{ sortMark('absent') }}</th>
                 <th class="sortable" @click="sortBy('perf')">表現平均 {{ sortMark('perf') }}</th>
                 <th class="sortable" @click="sortBy('lesson')">堂課平均 {{ sortMark('lesson') }}</th>
-                <th class="sortable" @click="sortBy('test')">測驗平均 {{ sortMark('test') }}</th>
+                <th class="sortable" @click="sortBy('test')">大測平均 {{ sortMark('test') }}</th>
               </tr>
             </thead>
             <tbody>
@@ -303,7 +316,7 @@ const isEmpty = computed(() => data.value && data.value.dates.length === 0 && da
 
         <!-- 測驗 -->
         <div v-else-if="view === 'tests'" class="table-wrap">
-          <p v-if="data.tests.length === 0" class="muted pad">暫時未有測驗。</p>
+          <p v-if="data.tests.length === 0" class="muted pad">暫時未有大測。</p>
           <table v-else class="grid">
             <thead>
               <tr>
@@ -312,6 +325,7 @@ const isEmpty = computed(() => data.value && data.value.dates.length === 0 && da
                 <th v-for="t in data.tests" :key="t.id" class="date-th">
                   <div class="test-name">{{ t.name }}</div>
                   <div class="wd">{{ dayMonth(t.date) }}</div>
+                  <div class="test-avg" :class="tone(testAvg(t))">平均 {{ fmt(testAvg(t)) }}</div>
                 </th>
                 <th class="avg-th">平均</th>
               </tr>
@@ -419,6 +433,12 @@ thead .sticky { z-index: 3; background: var(--surface-2); }
 .sortable:hover { color: var(--primary); }
 .date-th { font-size: 12.5px; line-height: 1.25; min-width: 46px; }
 .wd { font-size: 11px; color: var(--text-faint); font-weight: 400; }
+.test-avg { display: inline-block; margin-top: 3px; padding: 0 6px; border-radius: 999px; font-size: 11.5px; font-weight: 700; background: var(--surface-2); }
+.test-avg.good { background: var(--success-bg); color: var(--success); }
+.test-avg.low { background: var(--warn-bg); color: var(--accent); }
+.test-avg.zero { background: var(--danger-bg); color: var(--danger); }
+.fixed-bar { display: flex; gap: 8px; }
+.fixed-bar input { flex: 1; max-width: 320px; }
 .test-name { max-width: 110px; overflow: hidden; text-overflow: ellipsis; }
 .avg-th, .avg-td { background: var(--primary-bg); font-weight: 600; }
 tfoot td { background: var(--surface-2); font-weight: 600; font-size: 12.5px; color: var(--text-dim); border-top: 1px solid var(--border-strong); }

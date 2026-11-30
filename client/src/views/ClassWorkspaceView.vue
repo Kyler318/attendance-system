@@ -6,6 +6,7 @@ import http from '../api/http';
 import ScorePicker from '../components/ScorePicker.vue';
 import AttendanceStatusPicker from '../components/AttendanceStatusPicker.vue';
 import AppIcon from '../components/AppIcon.vue';
+import RecordsViewer from '../components/RecordsViewer.vue';
 
 const route = useRoute();
 const csId = computed(() => route.params.id);
@@ -18,6 +19,7 @@ const activeTab = ref('daily');
 const tabs = [
   { key: 'daily', label: '今日課堂記錄', icon: 'clipboard' },
   { key: 'tests', label: '大測', icon: 'award' },
+  { key: 'records', label: '查看記錄', icon: 'users' },
   { key: 'export', label: '匯出 Excel', icon: 'file' },
 ];
 
@@ -733,6 +735,9 @@ onMounted(async () => {
         </div>
       </template>
     </section>
+
+    <!-- ================= 查看記錄 ================= -->
+    <RecordsViewer v-else-if="activeTab === 'records'" :key="csId" api-base="/teacher" :fixed-id="csId" />
 
     <!-- ================= 匯出 ================= -->
     <section v-else-if="activeTab === 'export'" class="card export-card">

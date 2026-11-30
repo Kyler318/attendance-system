@@ -84,4 +84,25 @@ async function gatherClassExportData(classSubject) {
   };
 }
 
-module.exports = { gatherClassExportData };
+// 「查看記錄」用嘅 JSON(管理員同老師共用)
+async function buildRecordsPayload(classSubject) {
+  const data = await gatherClassExportData(classSubject);
+  const mapToObj = (map) => {
+    const out = {};
+    for (const [date, inner] of map.entries()) out[date] = Object.fromEntries(inner.entries());
+    return out;
+  };
+  return {
+    className: data.className,
+    subjectName: data.subjectName,
+    homeroomTeacher: data.homeroomTeacher,
+    students: data.students,
+    dates: data.dates,
+    attendance: mapToObj(data.attendanceMap),
+    performance: mapToObj(data.performanceMap),
+    lessonScore: mapToObj(data.lessonScoreMap),
+    tests: data.tests.map((t) => ({ id: t.id, name: t.name, date: t.date, scores: Object.fromEntries(t.scores.entries()) })),
+  };
+}
+
+module.exports = { gatherClassExportData, buildRecordsPayload };
