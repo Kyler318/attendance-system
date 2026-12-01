@@ -226,6 +226,10 @@ function init() {
       await pool.query('ALTER TABLE lesson_sessions DROP CONSTRAINT IF EXISTS lesson_sessions_class_subject_id_date_key');
       // Migration:抽籤記錄加 bonus 欄(抽中答問題後加咗幾多表現分,0 = 未加),舊記錄預設 0
       await pool.query('ALTER TABLE draw_records ADD COLUMN IF NOT EXISTS bonus INTEGER NOT NULL DEFAULT 0');
+      // Migration:大測改正加分。score 仍然係最終分數(匯出 / 查看記錄照用),
+      // base_score = 原始分數,corrected = 學生有冇改正(有就 +10,最多 100)
+      await pool.query('ALTER TABLE test_scores ADD COLUMN IF NOT EXISTS base_score REAL');
+      await pool.query('ALTER TABLE test_scores ADD COLUMN IF NOT EXISTS corrected BOOLEAN NOT NULL DEFAULT false');
       await pool.query(
         'CREATE UNIQUE INDEX IF NOT EXISTS lesson_sessions_cs_date_type_key ON lesson_sessions (class_subject_id, date, session_type)'
       );

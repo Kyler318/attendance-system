@@ -415,6 +415,35 @@ const newTestName = ref('');
 const newTestDate = ref(todayStr());
 const selectedTestId = ref(null);
 const testScores = reactive({});
+// 大測改正:派卷後學生改正,原始分 +10(最多 100)
+const CORRECTION_BONUS = 10;
+const testCorrected = reactive({});
+function hasTestScore(id) {
+  return testScores[id] !== undefined && testScores[id] !== null && testScores[id] !== '';
+}
+function testFinal(id) {
+  if (!hasTestScore(id)) return null;
+  const base = Number(testScores[id]);
+  return testCorrected[id] ? Math.min(100, base + CORRECTION_BONUS) : base;
+}
+function toggleCorrected(id) {
+  testCorrected[id] = !testCorrected[id];
+}
+function setAllCorrected(on) {
+  for (const s of roster.value) {
+    if (on ? hasTestScore(s.id) : true) testCorrected[s.id] = on;
+  }
+}
+const testStats = computed(() => {
+  const ids = roster.value.filter((s) => hasTestScore(s.id)).map((s) => s.id);
+  const avgOf = (arr) => (arr.length ? Math.round((arr.reduce((a, b) => a + b, 0) / arr.length) * 10) / 10 : null);
+  return {
+    filled: ids.length,
+    corrected: ids.filter((id) => testCorrected[id]).length,
+    baseAvg: avgOf(ids.map((id) => Number(testScores[id]))),
+    finalAvg: avgOf(ids.map((id) => testFinal(id))),
+  };
+});
 const testScoresLoading = ref(false);
 const testScoresSaving = ref(false);
 const testMsg = ref('');
@@ -449,7 +478,11 @@ async function selectTest(testId) {
   try {
     const { data } = await http.get(`/teacher/tests/${testId}/scores`);
     clearMap(testScores);
-    for (const r of data.records) testScores[r.student_id] = r.score;
+    clearMap(testCorrected);
+    for (const r of data.records) {
+      testScores[r.student_id] = r.base_score ?? r.score;
+      testCorrected[r.student_id] = !!r.corrected;
+    }
   } finally {
     testScoresLoading.value = false;
   }
@@ -459,8 +492,8 @@ async function saveTestScores() {
   testErr.value = '';
   testMsg.value = '';
   const records = roster.value
-    .filter((s) => testScores[s.id] !== undefined && testScores[s.id] !== null)
-    .map((s) => ({ studentId: s.id, score: testScores[s.id] }));
+    .filter((s) => hasTestScore(s.id))
+    .map((s) => ({ studentId: s.id, score: Number(testScores[s.id]), corrected: !!testCorrected[s.id] }));
   testScoresSaving.value = true;
   try {
     await http.post(`/teacher/tests/${selectedTestId.value}/scores`, { records });
@@ -716,14 +749,39 @@ onMounted(async () => {
       <template v-if="selectedTestId">
         <div v-if="testMsg" class="success-box"><AppIcon name="checkCircle" size="sm" />{{ testMsg }}</div>
         <p v-if="testScoresLoading" class="muted">載入緊...</p>
-        <div v-else class="table-wrap">
+        <div v-if="!testScoresLoading" class="toolbar correction-bar">
+          <span class="muted">
+            已填 <b class="num">{{ testStats.filled }}</b> 人 · 已改正 <b class="num">{{ testStats.corrected }}</b> 人 ·
+            原始平均 <b class="num">{{ testStats.baseAvg ?? '—' }}</b> · 最終平均 <b class="num">{{ testStats.finalAvg ?? '—' }}</b>
+          </span>
+          <div class="spacer" />
+          <button class="sm" :disabled="testStats.filled === 0" @click="setAllCorrected(true)"><AppIcon name="plus" size="sm" />有分學生全部改正 +{{ CORRECTION_BONUS }}</button>
+          <button class="sm ghost" :disabled="testStats.corrected === 0" @click="setAllCorrected(false)">清除改正</button>
+        </div>
+        <div v-if="!testScoresLoading" class="table-wrap">
           <table>
-            <thead><tr><th>學號</th><th style="text-align: left">姓名</th><th>分數</th></tr></thead>
+            <thead><tr><th>學號</th><th style="text-align: left">姓名</th><th>原始分數</th><th>改正 +{{ CORRECTION_BONUS }}</th><th>最終分數</th></tr></thead>
             <tbody>
               <tr v-for="s in roster" :key="s.id">
                 <td class="num seat">{{ s.seat_no }}</td>
                 <td class="name-cell">{{ s.name }}</td>
                 <td><ScorePicker v-model="testScores[s.id]" label="測驗分數" :presets="meta.presetScores" /></td>
+                <td>
+                  <button
+                    type="button"
+                    class="sm correct-btn"
+                    :class="{ on: testCorrected[s.id] }"
+                    :aria-pressed="!!testCorrected[s.id]"
+                    :disabled="!hasTestScore(s.id)"
+                    :title="hasTestScore(s.id) ? '學生已改正,加 10 分(最多 100)' : '請先填原始分數'"
+                    @click="toggleCorrected(s.id)"
+                  >
+                    <AppIcon :name="testCorrected[s.id] ? 'check' : 'plus'" size="sm" />{{ testCorrected[s.id] ? '已改正' : '改正' }}
+                  </button>
+                </td>
+                <td class="num final-score" :class="{ bumped: testCorrected[s.id] && hasTestScore(s.id) }">
+                  {{ testFinal(s.id) ?? '—' }}
+                </td>
               </tr>
             </tbody>
           </table>
@@ -846,6 +904,12 @@ tbody tr.row-absent .att-score { color: var(--danger); }
 /* ---------- 大測 ---------- */
 .stack { display: flex; flex-direction: column; gap: 18px; }
 .create-test { padding-bottom: 18px; border-bottom: 1px solid var(--border); }
+.correction-bar { gap: 8px; flex-wrap: wrap; }
+.correction-bar b { color: var(--text); }
+.correct-btn { min-width: 84px; }
+.correct-btn.on { background: var(--success-bg); border-color: var(--success-border); color: var(--success); font-weight: 600; }
+.final-score { font-weight: 700; font-size: 15px; min-width: 64px; }
+.final-score.bumped { color: var(--success); }
 .test-list { display: flex; flex-wrap: wrap; gap: 8px; }
 .test-chip { flex-direction: column; align-items: flex-start; gap: 0; min-height: 52px; padding: 6px 14px; }
 .test-name { font-weight: 600; }

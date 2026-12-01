@@ -342,6 +342,7 @@ router.delete(
 );
 
 // ---- 大測 ----
+const TEST_CORRECTION_BONUS = 10;
 router.get(
   '/class-subjects/:id/tests',
   requireClassSubjectAccess,
@@ -371,7 +372,7 @@ router.get(
     if (!test) return res.status(404).json({ error: '搵唔到測驗' });
     const cs = await db.prepare('SELECT * FROM class_subjects WHERE id = ?').get(test.class_subject_id);
     if (cs.teacher_id !== req.user.id) return res.status(403).json({ error: '權限不足' });
-    const rows = await db.prepare('SELECT student_id, score FROM test_scores WHERE test_id = ?').all(test.id);
+    const rows = await db.prepare('SELECT student_id, score, base_score, corrected FROM test_scores WHERE test_id = ?').all(test.id);
     res.json({ records: rows });
   })
 );
@@ -390,12 +391,17 @@ router.post(
         return res.status(400).json({ error: '分數必須係 0-100 之間嘅數字' });
       }
     }
+    // r.score = 原始分數;r.corrected = 有冇改正。最終分數 = 原始分 + 10(最多 100)
     const upsert = db.prepare(
-      `INSERT INTO test_scores (test_id, student_id, score) VALUES (?,?,?)
-     ON CONFLICT(test_id, student_id) DO UPDATE SET score = excluded.score`
+      `INSERT INTO test_scores (test_id, student_id, score, base_score, corrected) VALUES (?,?,?,?,?)
+     ON CONFLICT(test_id, student_id) DO UPDATE SET score = excluded.score, base_score = excluded.base_score, corrected = excluded.corrected`
     );
     const tx = db.transaction(async () => {
-      for (const r of records) await upsert.run(test.id, r.studentId, r.score);
+      for (const r of records) {
+        const corrected = r.corrected === true;
+        const finalScore = corrected ? Math.min(100, r.score + TEST_CORRECTION_BONUS) : r.score;
+        await upsert.run(test.id, r.studentId, finalScore, r.score, corrected);
+      }
     });
     await tx();
     res.json({ ok: true });
