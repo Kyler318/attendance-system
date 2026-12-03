@@ -61,7 +61,12 @@ function scoreOf(status) {
 // 出席分為 0(缺席)嘅學生,表現分應該跟住為 0。
 // 表現分/堂課分係日間夜間共用(每日一個),所以日間缺席但夜間有出席嘅學生唔當缺席,
 // 唔好喺日間畫面將佢夜間攞到嘅分拉返做 0
+// 豁免(病假 / 事假 / 學校活動):唔當缺席,嗰日表現分同堂課分都唔填,匯出寫「豁」
+function isExempt(studentId) {
+  return attendanceStatus[studentId] === 'exempt';
+}
 function isAbsent(studentId) {
+  if (isExempt(studentId)) return false;
   if (sessionType.value === 'day' && nightPresentIds.value.has(studentId)) return false;
   return scoreOf(attendanceStatus[studentId]) === 0;
 }
@@ -73,18 +78,19 @@ function hasAttendance(studentId) {
 
 // 表現分揀嘅掣係咪要鎖住:未揀出席,或者已經係缺席
 function performanceLocked(studentId) {
-  return !hasAttendance(studentId) || isAbsent(studentId);
+  return !hasAttendance(studentId) || isAbsent(studentId) || isExempt(studentId);
 }
 
 // 堂課分揀嘅掣係咪要鎖住:淨係未揀出席先鎖。缺席嘅學生都可以畀堂課分(例如事後補交),
 // 唔會好似表現分咁固定做 0
 function lessonLocked(studentId) {
-  return !hasAttendance(studentId);
+  return !hasAttendance(studentId) || isExempt(studentId);
 }
 
 // 每行嘅顏色:出席(準時/遲到等)用亮綠色;缺席但有做堂(堂課分 > 0)用橙色;其他唔加色
 function rowClass(studentId) {
   if (!hasAttendance(studentId)) return '';
+  if (isExempt(studentId)) return 'row-exempt';
   if (!isAbsent(studentId)) return 'row-present';
   return Number(lessonScores[studentId]) > 0 ? 'row-absent-work' : '';
 }
@@ -94,12 +100,13 @@ function isFilled(v) {
   return v !== undefined && v !== null && v !== '';
 }
 const dailyStats = computed(() => {
-  const st = { total: dailyRoster.value.length, onTime: 0, late: 0, absent: 0, unmarked: 0, perf: 0, lesson: 0 };
+  const st = { total: dailyRoster.value.length, onTime: 0, late: 0, absent: 0, exempt: 0, unmarked: 0, perf: 0, lesson: 0 };
   for (const s of dailyRoster.value) {
     const a = attendanceStatus[s.id];
     if (!a) st.unmarked++;
     else if (a === 'on_time') st.onTime++;
     else if (a === 'absent') st.absent++;
+    else if (a === 'exempt') st.exempt++;
     else st.late++;
     if (isFilled(performanceScores[s.id])) st.perf++;
     if (isFilled(lessonScores[s.id])) st.lesson++;
@@ -237,6 +244,14 @@ const autoLessonIds = new Set();
 const blankLessonIds = reactive(new Set());
 function setAttendance(studentId, status) {
   attendanceStatus[studentId] = status;
+  if (status === 'exempt') {
+    // 豁免:清走嗰日嘅表現分同堂課分,儲存時會刪走伺服器上已有嘅分
+    delete performanceScores[studentId];
+    delete lessonScores[studentId];
+    autoLessonIds.delete(studentId);
+    blankLessonIds.delete(studentId);
+    return;
+  }
   const empty = !isFilled(lessonScores[studentId]);
   if (!isAbsent(studentId)) {
     if (empty && !blankLessonIds.has(studentId)) {
@@ -277,14 +292,14 @@ function markRestOnTime() {
 function applyBulkPerformance() {
   if (bulkPerformanceScore.value === null || bulkPerformanceScore.value === '') return;
   for (const s of dailyRoster.value) {
-    if (!hasAttendance(s.id)) continue;
+    if (!hasAttendance(s.id) || isExempt(s.id)) continue;
     performanceScores[s.id] = isAbsent(s.id) ? 0 : Number(bulkPerformanceScore.value);
   }
 }
 function applyBulkLesson() {
   if (bulkLessonScore.value === null || bulkLessonScore.value === '') return;
   for (const s of dailyRoster.value) {
-    if (!hasAttendance(s.id)) continue;
+    if (!hasAttendance(s.id) || isExempt(s.id)) continue;
     lessonScores[s.id] = isAbsent(s.id) ? 0 : Number(bulkLessonScore.value);
     autoLessonIds.delete(s.id);
     blankLessonIds.delete(s.id);
@@ -293,11 +308,13 @@ function applyBulkLesson() {
 
 // ---- 儲存 (出席/表現分:淨係填咗至少一個學生嘅先會檢查/儲存,填咗就要成班填晒;
 //           堂課分:唔一定要填,得幾個學生有分都可以淨係儲存嗰幾個,唔使成班填晒) ----
-function buildCategoryPlan(map, label, { requireComplete = true } = {}) {
-  const touched = dailyRoster.value.filter((s) => map[s.id] !== undefined && map[s.id] !== null && map[s.id] !== '');
+function buildCategoryPlan(map, label, { requireComplete = true, skipExempt = false } = {}) {
+  // 表現分 / 堂課分:豁免嘅學生唔使填,唔計入「成班填晒」
+  const pool = skipExempt ? dailyRoster.value.filter((s) => !isExempt(s.id)) : dailyRoster.value;
+  const touched = pool.filter((s) => map[s.id] !== undefined && map[s.id] !== null && map[s.id] !== '');
   if (touched.length === 0) return { skip: true, touched };
-  if (requireComplete && touched.length !== dailyRoster.value.length) {
-    return { skip: false, error: `「${label}」仲有 ${dailyRoster.value.length - touched.length} 位學生未填`, touched };
+  if (requireComplete && touched.length !== pool.length) {
+    return { skip: false, error: `「${label}」仲有 ${pool.length - touched.length} 位學生未填`, touched };
   }
   return { skip: false, error: null, touched };
 }
@@ -311,17 +328,22 @@ async function saveDaily() {
   }
 
   const attPlan = buildCategoryPlan(attendanceStatus, '出席狀態');
-  const perfPlan = buildCategoryPlan(performanceScores, '表現分');
-  const lessonPlan = buildCategoryPlan(lessonScores, '堂課分', { requireComplete: false });
-  const lessonBlanks = dailyRoster.value.filter((s) => blankLessonIds.has(s.id) && !isFilled(lessonScores[s.id]));
-  const lessonSkip = lessonPlan.skip && lessonBlanks.length === 0;
+  const perfPlan = buildCategoryPlan(performanceScores, '表現分', { skipExempt: true });
+  const lessonPlan = buildCategoryPlan(lessonScores, '堂課分', { requireComplete: false, skipExempt: true });
+  const exemptStudents = dailyRoster.value.filter((s) => isExempt(s.id));
+  const lessonBlanks = dailyRoster.value.filter(
+    (s) => !isExempt(s.id) && blankLessonIds.has(s.id) && !isFilled(lessonScores[s.id])
+  );
+  const lessonSkip = lessonPlan.skip && lessonBlanks.length === 0 && exemptStudents.length === 0;
+  // 冇人填表現分,但有豁免學生:都要傳去刪走佢哋嗰日可能已有嘅表現分
+  const perfSkip = perfPlan.skip && exemptStudents.length === 0;
 
   const errors = [attPlan, perfPlan, lessonPlan].filter((p) => p.error).map((p) => p.error);
   if (errors.length > 0) {
     dailyErr.value = errors.join('; ');
     return;
   }
-  if (attPlan.skip && perfPlan.skip && lessonSkip) {
+  if (attPlan.skip && perfSkip && lessonSkip) {
     dailyErr.value = '請至少填寫一種分數先可以儲存';
     return;
   }
@@ -353,8 +375,11 @@ async function saveDaily() {
           })
       );
     }
-    if (!perfPlan.skip) {
-      const records = dailyRoster.value.map((s) => ({ studentId: s.id, score: performanceScores[s.id] }));
+    if (!perfSkip) {
+      // 豁免嘅學生傳 null,伺服器會刪走佢嗰日嘅表現分
+      const records = perfPlan.skip
+        ? exemptStudents.map((s) => ({ studentId: s.id, score: null }))
+        : dailyRoster.value.map((s) => ({ studentId: s.id, score: isExempt(s.id) ? null : performanceScores[s.id] }));
       tasks.push(
         http
           .post(`/teacher/class-subjects/${csId.value}/performance_scores`, { date: dailyDate.value, records })
@@ -366,6 +391,7 @@ async function saveDaily() {
       const records = [
         ...lessonPlan.touched.map((s) => ({ studentId: s.id, score: lessonScores[s.id] })),
         ...lessonBlanks.map((s) => ({ studentId: s.id, score: null })),
+        ...exemptStudents.map((s) => ({ studentId: s.id, score: null })),
       ];
       tasks.push(
         http
@@ -628,7 +654,7 @@ onMounted(async () => {
         </div>
         <div class="stat tone-ok"><span class="stat-label"><i class="dot" />準時</span><span class="stat-value num">{{ dailyStats.onTime }}</span></div>
         <div class="stat tone-warn"><span class="stat-label"><i class="dot" />遲到</span><span class="stat-value num">{{ dailyStats.late }}</span></div>
-        <div class="stat tone-bad"><span class="stat-label"><i class="dot" />缺席</span><span class="stat-value num">{{ dailyStats.absent }}</span></div>
+        <div class="stat tone-bad"><span class="stat-label"><i class="dot" />缺席</span><span class="stat-value num">{{ dailyStats.absent }}<small v-if="dailyStats.exempt" class="exempt-count">豁免 {{ dailyStats.exempt }}</small></span></div>
         <div class="stat tone-none"><span class="stat-label"><i class="dot" />未點名</span><span class="stat-value num">{{ dailyStats.unmarked }}</span></div>
       </section>
 
@@ -662,6 +688,7 @@ onMounted(async () => {
           <span><i class="swatch row-present" />已點名(出席)</span>
           <span><i class="swatch row-absent-work" />缺席但有做堂</span>
           <span><i class="swatch row-absent" />缺席</span>
+          <span><i class="swatch row-exempt" />豁免(匯出寫「豁」)</span>
           <span class="muted">揀咗出席,堂課分會預設 100 · 未揀出席之前唔可以評分 · Ctrl+S 儲存</span>
         </div>
 
@@ -687,7 +714,7 @@ onMounted(async () => {
                 <td data-label="出席狀態">
                   <AttendanceStatusPicker :model-value="attendanceStatus[s.id]" :options="attendanceStatusOptions" @update:model-value="(v) => setAttendance(s.id, v)" />
                 </td>
-                <td class="num att-score" data-label="出席分">{{ attendanceStatus[s.id] ? scoreOf(attendanceStatus[s.id]) : '–' }}</td>
+                <td class="num att-score" data-label="出席分">{{ isExempt(s.id) ? '豁' : attendanceStatus[s.id] ? scoreOf(attendanceStatus[s.id]) : '–' }}</td>
                 <td data-label="表現分"><ScorePicker v-model="performanceScores[s.id]" label="表現分" :presets="meta.presetScores" :disabled="performanceLocked(s.id)" /></td>
                 <td data-label="堂課分"><ScorePicker :model-value="lessonScores[s.id]" @update:model-value="(v) => setLessonScore(s.id, v)" @clear="markLessonBlank(s.id)" clearable :blank="blankLessonIds.has(s.id)" label="堂課分" :presets="meta.presetScores" :disabled="lessonLocked(s.id)" /></td>
               </tr>
@@ -873,6 +900,11 @@ onMounted(async () => {
 .seat { color: var(--text-faint); width: 64px; }
 .att-score { font-weight: 600; width: 72px; }
 tbody tr.row-present td { background: var(--success-bg); }
+tbody tr.row-exempt td { background: #f1f5f9; }
+tbody tr.row-exempt td:first-child { box-shadow: inset 4px 0 0 #64748b; }
+tbody tr.row-exempt .att-score { color: #475569; }
+.swatch.row-exempt { background: #f1f5f9; box-shadow: inset 3px 0 0 #64748b; }
+.exempt-count { display: block; font-size: 12px; font-weight: 600; color: #475569; }
 tbody tr.row-present td:first-child { box-shadow: inset 4px 0 0 var(--success); }
 tbody tr.row-absent-work td { background: var(--accent-bg); }
 tbody tr.row-absent-work td:first-child { box-shadow: inset 4px 0 0 #ea580c; }
@@ -948,6 +980,7 @@ tbody tr.row-absent .att-score { color: var(--danger); }
   .roster-table td { display: block; padding: 0; border: none; text-align: left; background: transparent !important; box-shadow: none !important; white-space: normal; }
   .roster-table tr.row-present { background: var(--success-bg); box-shadow: inset 4px 0 0 var(--success); }
   .roster-table tr.row-absent-work { background: var(--accent-bg); box-shadow: inset 4px 0 0 #ea580c; }
+  .roster-table tr.row-exempt { background: #f1f5f9; box-shadow: inset 4px 0 0 #64748b; }
   .roster-table tr.row-absent { box-shadow: inset 4px 0 0 var(--danger); }
   .roster-table td.seat { width: auto; }
   .roster-table td.att-score { width: auto; text-align: right; }

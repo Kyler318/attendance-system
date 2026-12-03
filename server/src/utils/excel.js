@@ -69,6 +69,7 @@ async function parseRosterWorkbookSheets(buffer) {
 // 版面對齊學校原本嘅範本:「26-27上普中各班分紙(交分使用).xlsx」
 // attendanceDates / performanceDates / lessonDates: 各自獨立、已排序嘅日期字串陣列 (YYYY-MM-DD)
 //   (出席、表現、堂課三組唔一定同一組日期,所以分開計,對應範本入面三組唔同闊度嘅日期欄)
+const EXEMPT_MARK = '豁';
 const SCORE_COL_WIDTH = 4.6;
 
 // 任何舊格式嘅日期 -> '25/3'(日/月,唔補零)
@@ -110,9 +111,11 @@ async function buildClassExportWorkbook({
   attendanceMap,
   performanceMap,
   lessonScoreMap,
+  exemptMap,
   tests,
   maxSeatNo,
 }) {
+  exemptMap = exemptMap || new Map();
   attendanceDates = attendanceDates || [];
   performanceDates = performanceDates || [];
   lessonDates = lessonDates || [];
@@ -226,8 +229,10 @@ async function buildClassExportWorkbook({
       for (let c = startCol; c <= endCol; c += 1) {
         const cell = sheet.getCell(r, c);
         const d = dateList[c - startCol];
+        // 豁免嘅學生嗰日寫「豁」(文字唔會計入 AVERAGE),同 WeCom 表格一致
+        const exempt = student && d && exemptMap.get(d)?.has(student.id);
         const val = student && d ? dataMap.get(d)?.get(student.id) : undefined;
-        cell.value = val === undefined || val === null ? null : val;
+        cell.value = exempt ? EXEMPT_MARK : val === undefined || val === null ? null : val;
         fitCell(cell, 'General');
       }
     };

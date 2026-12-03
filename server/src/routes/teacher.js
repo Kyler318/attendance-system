@@ -216,7 +216,7 @@ function makeScoreEndpoints(table, { allowBlank = false } = {}) {
     })
   );
 }
-makeScoreEndpoints('performance_scores');
+makeScoreEndpoints('performance_scores', { allowBlank: true });
 makeScoreEndpoints('lesson_scores', { allowBlank: true });
 
 // 刪除某一日嘅記錄(日間/夜間出席 + 表現分 + 堂課分 一齊刪,對應「今日課堂記錄」個合併畫面),不可還原

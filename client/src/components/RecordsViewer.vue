@@ -112,7 +112,13 @@ const dates = computed(() => {
 });
 
 // ---- 數值工具 ----
+// 豁免(病假 / 事假等):嗰日唔計分,唔入平均
+function isEx(d, sid) {
+  const list = data.value?.exempt?.[d];
+  return !!list && list.includes(Number(sid));
+}
 function val(cat, d, sid) {
+  if (isEx(d, sid)) return null;
   const v = data.value?.[cat]?.[d]?.[sid];
   return v === undefined || v === null ? null : Number(v);
 }
@@ -147,6 +153,7 @@ function studentStats(s) {
   return {
     att: avg(att),
     absent: recorded.filter((v) => v === 0).length,
+    exempt: ds.filter((d) => isEx(d, s.id)).length,
     attDays: recorded.length,
     perf: avg(ds.map((d) => val('performance', d, s.id))),
     lesson: avg(ds.map((d) => val('lessonScore', d, s.id))),
@@ -279,6 +286,7 @@ const isEmpty = computed(() => data.value && data.value.dates.length === 0 && da
           <span><i class="sw mid" />60–89</span>
           <span><i class="sw low" />60 以下</span>
           <span><i class="sw zero" />0 分 / 缺席</span>
+          <span><i class="sw exempt" />豁免(唔計分)</span>
           <span><i class="sw empty" />未有記錄</span>
         </div>
 
@@ -305,6 +313,7 @@ const isEmpty = computed(() => data.value && data.value.dates.length === 0 && da
                   <span v-if="r.attDays" :class="{ 'absent-hi': r.absent > 0 }">{{ r.absent }}</span>
                   <span v-if="r.attDays" class="muted"> / {{ r.attDays }} 日</span>
                   <span v-else class="muted">—</span>
+                  <span v-if="r.exempt" class="exempt-note">豁免 {{ r.exempt }}</span>
                 </td>
                 <td><span class="pill num" :class="tone(r.perf)">{{ fmt(r.perf) }}</span></td>
                 <td><span class="pill num" :class="tone(r.lesson)">{{ fmt(r.lesson) }}</span></td>
@@ -368,7 +377,7 @@ const isEmpty = computed(() => data.value && data.value.dates.length === 0 && da
               <tr v-for="s in students" :key="s.id">
                 <td class="sticky c1 num">{{ s.seatNo }}</td>
                 <td class="sticky c2 left name-cell">{{ s.name }}</td>
-                <td v-for="d in dates" :key="d" class="cell num" :class="tone(val(view, d, s.id))">{{ cellText(view, val(view, d, s.id)) }}</td>
+                <td v-for="d in dates" :key="d" class="cell num" :class="isEx(d, s.id) ? 'exempt' : tone(val(view, d, s.id))">{{ isEx(d, s.id) ? '豁' : cellText(view, val(view, d, s.id)) }}</td>
                 <td class="avg-td num">{{ fmt(rowAvg(view, s)) }}</td>
               </tr>
             </tbody>
@@ -452,6 +461,9 @@ tfoot .sticky { background: var(--surface-2); }
 .cell.zero, .sw.zero { background: var(--danger-bg); }
 .cell.zero { color: var(--danger); font-weight: 700; }
 .sw.empty { background: var(--surface-2); }
+.cell.exempt, .sw.exempt { background: #f1f5f9; }
+.cell.exempt { color: #475569; font-weight: 700; }
+.exempt-note { display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 999px; background: #f1f5f9; color: #475569; font-size: 12px; font-weight: 600; }
 .cell.empty { background: repeating-linear-gradient(45deg, transparent 0 4px, var(--surface-2) 4px 8px); }
 
 .pill { display: inline-block; min-width: 48px; padding: 2px 8px; border-radius: 999px; font-weight: 600; font-size: 13px; }

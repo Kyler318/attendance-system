@@ -13,11 +13,13 @@ const SHORT = {
   present_p2_on_time: '二節準時',
   present_p2_late: '二節遲到',
   absent: '缺席',
+  exempt: '豁免',
 };
 
 function tone(status) {
   if (status === 'on_time') return 'ok';
   if (status === 'absent') return 'bad';
+  if (status === 'exempt') return 'ex';
   return 'warn';
 }
 </script>
@@ -31,7 +33,7 @@ function tone(status) {
       role="radio"
       :aria-checked="modelValue === opt.status"
       :class="['chip', tone(opt.status), { active: modelValue === opt.status }]"
-      :title="`${opt.label}(${opt.score}分)`"
+      :title="opt.status === 'exempt' ? '豁免(病假/事假/活動):匯出寫「豁」,唔計分' : `${opt.label}(${opt.score}分)`"
       @click="emit('update:modelValue', opt.status)"
     >
       {{ SHORT[opt.status] || opt.label }}
@@ -57,6 +59,8 @@ function tone(status) {
 .chip.ok:hover { border-color: var(--success); color: var(--success); background: var(--success-bg); }
 .chip.warn:hover { border-color: var(--accent); color: var(--accent); background: var(--accent-bg); }
 .chip.bad:hover { border-color: var(--danger); color: var(--danger); background: var(--danger-bg); }
+.chip.ex:hover { border-color: #64748b; color: #475569; background: #f1f5f9; }
+.chip.ex.active { background: #64748b; border-color: #64748b; }
 .chip.active { color: #fff; font-weight: 600; }
 .chip.ok.active { background: var(--success); border-color: var(--success); }
 .chip.warn.active { background: var(--accent); border-color: var(--accent); }

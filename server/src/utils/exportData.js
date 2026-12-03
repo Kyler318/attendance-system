@@ -31,8 +31,15 @@ async function gatherClassExportData(classSubject) {
   }
   const attendanceRows = Array.from(byStudentDate.values()).map(({ date, student_id, day, night }) => {
     const pick = day && day.status !== 'absent' ? day : night || day;
-    return { date, student_id, score: pick.score };
+    return { date, student_id, score: pick.score, status: pick.status };
   });
+  // 豁免(病假 / 事假等):匯出嗰日出席、表現、堂課格都寫「豁」,唔當 0 分
+  const exemptMap = new Map();
+  for (const r of attendanceRows) {
+    if (r.status !== 'exempt') continue;
+    if (!exemptMap.has(r.date)) exemptMap.set(r.date, new Set());
+    exemptMap.get(r.date).add(r.student_id);
+  }
 
   const performanceRows = await db
     .prepare('SELECT date, student_id, score FROM performance_scores WHERE class_subject_id = ?')
@@ -79,6 +86,7 @@ async function gatherClassExportData(classSubject) {
     attendanceMap: toMap(attendanceRows),
     performanceMap: toMap(performanceRows),
     lessonScoreMap: toMap(lessonScoreRows),
+    exemptMap,
     tests,
     maxSeatNo: Number(maxSeatRow?.m) || 0,
   };
@@ -101,6 +109,7 @@ async function buildRecordsPayload(classSubject) {
     attendance: mapToObj(data.attendanceMap),
     performance: mapToObj(data.performanceMap),
     lessonScore: mapToObj(data.lessonScoreMap),
+    exempt: Object.fromEntries(Array.from(data.exemptMap, ([d, ids]) => [d, Array.from(ids)])),
     tests: data.tests.map((t) => ({ id: t.id, name: t.name, date: t.date, scores: Object.fromEntries(t.scores.entries()) })),
   };
 }
