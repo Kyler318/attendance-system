@@ -240,6 +240,12 @@ function init() {
       await pool.query(
         "ALTER TABLE class_subjects ADD COLUMN IF NOT EXISTS period_mode TEXT NOT NULL DEFAULT 'single' CHECK(period_mode IN ('single','double'))"
       );
+      // Migration:科目每星期邊幾日上堂(逗號分隔,0 = 星期日 ... 6 = 星期六),用嚟自動判斷放假影響邊啲科目
+      await pool.query("ALTER TABLE class_subjects ADD COLUMN IF NOT EXISTS weekdays TEXT NOT NULL DEFAULT ''");
+      // Migration:測驗分大測(major)同小測(quiz),舊測驗全部當大測
+      await pool.query(
+        "ALTER TABLE tests ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'major' CHECK(kind IN ('major','quiz'))"
+      );
       await pool.query('ALTER TABLE test_scores ADD COLUMN IF NOT EXISTS base_score REAL');
       await pool.query('ALTER TABLE test_scores ADD COLUMN IF NOT EXISTS corrected BOOLEAN NOT NULL DEFAULT false');
       await pool.query(

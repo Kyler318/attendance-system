@@ -32,28 +32,45 @@ onMounted(async () => {
 const csLabel = (cs) => `${cs.class_name} · ${cs.subject_name}`;
 const csById = computed(() => new Map(classSubjects.value.map((c) => [c.id, c])));
 
-// ---- 固定堂數 ----
+// ---- 科目設定:固定堂數 + 每星期上堂日子(撳一下即刻儲存)----
+const WEEKDAYS = [
+  { d: 1, label: '一' }, { d: 2, label: '二' }, { d: 3, label: '三' }, { d: 4, label: '四' },
+  { d: 5, label: '五' }, { d: 6, label: '六' }, { d: 0, label: '日' },
+];
+const weekdaysOf = (cs) => (cs.weekdays ? String(cs.weekdays).split(',').filter((x) => x !== '').map(Number) : []);
 const periodSaving = reactive({});
 const periodSaved = reactive({});
-async function setPeriodMode(cs, mode) {
-  if (cs.period_mode === mode) return;
-  const old = cs.period_mode;
-  cs.period_mode = mode;
+async function saveSettings(cs, body, rollback) {
   periodSaving[cs.id] = true;
   periodSaved[cs.id] = false;
   try {
-    await http.put(`/teacher/class-subjects/${cs.id}/period-mode`, { periodMode: mode });
+    await http.put(`/teacher/class-subjects/${cs.id}/settings`, body);
     periodSaved[cs.id] = true;
     setTimeout(() => (periodSaved[cs.id] = false), 1800);
   } catch (e) {
-    cs.period_mode = old;
+    rollback();
     alert(e.response?.data?.error || '儲存失敗');
   } finally {
     periodSaving[cs.id] = false;
   }
 }
+function setPeriodMode(cs, mode) {
+  if (cs.period_mode === mode) return;
+  const old = cs.period_mode;
+  cs.period_mode = mode;
+  saveSettings(cs, { periodMode: mode }, () => (cs.period_mode = old));
+}
+function toggleWeekday(cs, d) {
+  const old = cs.weekdays;
+  const cur = weekdaysOf(cs);
+  const next = cur.includes(d) ? cur.filter((x) => x !== d) : [...cur, d];
+  cs.weekdays = next.sort().join(',');
+  saveSettings(cs, { weekdays: next }, () => (cs.weekdays = old));
+}
+const noWeekdaySubjects = computed(() => classSubjects.value.filter((cs) => !weekdaysOf(cs).length));
 
-// ---- 放假:多選日子 + 多選科目 ----
+// ---- 放假:多選日子;預設按科目上課日自動計邊啲科目受影響,特殊情況先自訂科目 ----
+const mode = ref('auto'); // auto | custom
 const checked = reactive({});
 const checkedIds = computed(() => classSubjects.value.filter((c) => checked[c.id]).map((c) => c.id));
 const allChecked = computed(() => classSubjects.value.length > 0 && checkedIds.value.length === classSubjects.value.length);
@@ -76,9 +93,18 @@ function removeSelected(d) {
 
 // 日曆上:已放假(揀咗嘅科目入面有任何一科放假)用灰色,揀緊嘅日子用主色
 const holidayDatesForChecked = computed(() => {
-  const ids = new Set(checkedIds.value);
+  const ids = new Set(mode.value === 'auto' ? classSubjects.value.map((c) => c.id) : checkedIds.value);
   return [...new Set(holidays.value.filter((h) => ids.has(h.class_subject_id)).map((h) => h.date))];
 });
+// 按上課日:某日(星期幾)有邊啲科目上堂
+const weekdayOfStr = (s) => toDate(s).getDay();
+function lessonsOn(dateStr) {
+  const wd = weekdayOfStr(dateStr);
+  return classSubjects.value.filter((cs) => weekdaysOf(cs).includes(wd));
+}
+const autoPreview = computed(() => selectedDates.value.map((d) => ({ date: d, list: lessonsOn(d) })));
+const autoPairs = computed(() => autoPreview.value.flatMap((p) => p.list.map((cs) => ({ classSubjectId: cs.id, date: p.date }))));
+
 const toDate = (s) => {
   const [y, m, d] = s.split('-').map(Number);
   return new Date(y, m - 1, d);
@@ -104,11 +130,28 @@ async function applyHoliday(action) {
   msg.value = '';
   err.value = '';
   if (!selectedDates.value.length) return (err.value = '請先喺日曆揀日子');
-  if (!checkedIds.value.length) return (err.value = '請最少揀一個科目');
+  let body;
+  let count;
+  if (mode.value === 'custom') {
+    if (!checkedIds.value.length) return (err.value = '請最少揀一個科目');
+    body = { classSubjectIds: checkedIds.value, dates: selectedDates.value, action };
+    count = checkedIds.value.length * selectedDates.value.length;
+  } else if (action === 'remove') {
+    // 取消放假:嗰幾日所有科目嘅放假都取消(唔理上唔上堂)
+    body = { classSubjectIds: classSubjects.value.map((c) => c.id), dates: selectedDates.value, action };
+    count = null;
+  } else {
+    if (!autoPairs.value.length) return (err.value = '揀咗嘅日子冇科目上堂(或者未設定上課日),唔使放假');
+    body = { pairs: autoPairs.value, action };
+    count = autoPairs.value.length;
+  }
   saving.value = true;
   try {
-    await http.post('/teacher/holidays', { classSubjectIds: checkedIds.value, dates: selectedDates.value, action });
-    msg.value = `已${action === 'add' ? '設為放假' : '取消放假'}:${selectedDates.value.length} 日 × ${checkedIds.value.length} 個科目`;
+    await http.post('/teacher/holidays', body);
+    msg.value =
+      action === 'add'
+        ? `已設為放假:${selectedDates.value.length} 日,共 ${count} 堂`
+        : `已取消 ${selectedDates.value.length} 日嘅放假`;
     selectedDates.value = [];
     const { data } = await http.get('/teacher/holidays');
     holidays.value = data;
@@ -143,17 +186,46 @@ async function removeOne(date, csId) {
     <div>
       <router-link :to="{ name: 'teacher-dashboard' }" class="back-link"><AppIcon name="chevronLeft" size="sm" />返回班級列表</router-link>
       <h1 class="page-title">放假及堂數設定</h1>
-      <p class="muted" style="margin: 4px 0 0">設定每個科目固定上單課定連續兩節,同埋邊幾日唔使點名。</p>
+      <p class="muted" style="margin: 4px 0 0">設定每科星期幾上堂、固定單課或連續兩節,同埋邊幾日放假唔使點名。</p>
     </div>
 
     <div v-if="loadErr" class="error-box">{{ loadErr }}</div>
     <div v-if="loading" class="card skeleton" />
 
     <template v-else>
+      <!-- 科目設定 -->
+      <section class="card">
+        <h2 class="section-title"><AppIcon name="clock" />科目設定</h2>
+        <p class="muted hint">設定每科星期幾上堂同埋固定堂數,撳一下即刻儲存。設好上課日之後,揀放假日子就唔使再揀科目。</p>
+        <div class="period-list">
+          <div v-for="cs in classSubjects" :key="cs.id" class="period-row">
+            <span class="period-name">{{ csLabel(cs) }}</span>
+            <div class="weekdays" role="group" :aria-label="`${csLabel(cs)} 上課日`">
+              <button
+                v-for="w in WEEKDAYS"
+                :key="w.d"
+                type="button"
+                class="wd"
+                :class="{ on: weekdaysOf(cs).includes(w.d) }"
+                :aria-pressed="weekdaysOf(cs).includes(w.d)"
+                :disabled="periodSaving[cs.id]"
+                :title="`星期${w.label}`"
+                @click="toggleWeekday(cs, w.d)"
+              >{{ w.label }}</button>
+            </div>
+            <div class="segmented" role="radiogroup" :aria-label="`${csLabel(cs)} 堂數`">
+              <button role="radio" :aria-checked="cs.period_mode !== 'double'" :class="{ active: cs.period_mode !== 'double' }" :disabled="periodSaving[cs.id]" @click="setPeriodMode(cs, 'single')">單課</button>
+              <button role="radio" :aria-checked="cs.period_mode === 'double'" :class="{ active: cs.period_mode === 'double' }" :disabled="periodSaving[cs.id]" @click="setPeriodMode(cs, 'double')">連續兩節</button>
+            </div>
+            <span class="saved" :class="{ show: periodSaved[cs.id] }"><AppIcon name="checkCircle" size="sm" />已儲存</span>
+          </div>
+        </div>
+      </section>
+
       <!-- 放假 -->
       <section class="card">
         <h2 class="section-title"><AppIcon name="calendar" />放假日子</h2>
-        <p class="muted hint">喺日曆撳日子(可以揀多日,再撳一次取消),再剔要放假嘅科目,然後撳「設為放假」。放假嘅日子喺點名日曆唔會當漏點。</p>
+        <p class="muted hint">喺日曆撳日子(可以揀多日,再撳一次取消),然後撳「設為放假」。系統會按每科上課日自動計邊啲堂受影響;特殊情況(例如淨係某一班活動)先自訂科目。</p>
 
         <div class="holiday-grid">
           <div class="cal-wrap">
@@ -161,7 +233,6 @@ async function removeOne(date, csId) {
               :attributes="attributes"
               :columns="columns"
               locale="zh-TW"
-              :first-day-of-week="1"
               color="teal"
               borderless
               transparent
@@ -176,7 +247,12 @@ async function removeOne(date, csId) {
           </div>
 
           <div class="side">
-            <div class="side-block">
+            <div class="segmented mode-switch" role="radiogroup" aria-label="放假科目">
+              <button role="radio" :aria-checked="mode === 'auto'" :class="{ active: mode === 'auto' }" @click="mode = 'auto'">按上課日自動</button>
+              <button role="radio" :aria-checked="mode === 'custom'" :class="{ active: mode === 'custom' }" @click="mode = 'custom'">特殊情況:自訂科目</button>
+            </div>
+
+            <div v-if="mode === 'custom'" class="side-block">
               <div class="side-head">
                 <span class="label">科目</span>
                 <button class="ghost sm" @click="toggleAll">{{ allChecked ? '全部唔揀' : '全選' }}</button>
@@ -193,6 +269,16 @@ async function removeOne(date, csId) {
                 <button v-if="selectedDates.length" class="ghost sm" @click="selectedDates = []">清除</button>
               </div>
               <p v-if="!selectedDates.length" class="muted small">未揀,喺日曆撳日子。</p>
+              <ul v-else-if="mode === 'auto'" class="preview">
+                <li v-for="p in autoPreview" :key="p.date">
+                  <span class="chip">
+                    {{ dayMonthWeek(p.date) }}
+                    <button class="x" :aria-label="`移除 ${p.date}`" @click="removeSelected(p.date)">×</button>
+                  </span>
+                  <span v-if="p.list.length" class="preview-subjects">{{ p.list.map(csLabel).join('、') }}</span>
+                  <span v-else class="muted small">冇課</span>
+                </li>
+              </ul>
               <div v-else class="chips">
                 <span v-for="d in selectedDates" :key="d" class="chip">
                   {{ dayMonthWeek(d) }}
@@ -201,6 +287,9 @@ async function removeOne(date, csId) {
               </div>
             </div>
 
+            <div v-if="mode === 'auto' && noWeekdaySubjects.length" class="info-box small-box">
+              未設上課日:{{ noWeekdaySubjects.map(csLabel).join('、') }}。呢啲科目唔會自動放假,請喺上面「科目設定」揀星期幾上堂。
+            </div>
             <div v-if="err" class="error-box">{{ err }}</div>
             <div v-if="msg" class="success-box">{{ msg }}</div>
             <div class="actions">
@@ -226,22 +315,6 @@ async function removeOne(date, csId) {
             </span>
           </li>
         </ul>
-      </section>
-
-      <!-- 固定堂數 -->
-      <section class="card">
-        <h2 class="section-title"><AppIcon name="clock" />固定堂數</h2>
-        <p class="muted hint">揀好之後,點名嗰陣會自動用呢個堂數,唔使每次再揀。</p>
-        <div class="period-list">
-          <div v-for="cs in classSubjects" :key="cs.id" class="period-row">
-            <span class="period-name">{{ csLabel(cs) }}</span>
-            <div class="segmented" role="radiogroup" :aria-label="`${csLabel(cs)} 堂數`">
-              <button role="radio" :aria-checked="cs.period_mode !== 'double'" :class="{ active: cs.period_mode !== 'double' }" :disabled="periodSaving[cs.id]" @click="setPeriodMode(cs, 'single')">單課</button>
-              <button role="radio" :aria-checked="cs.period_mode === 'double'" :class="{ active: cs.period_mode === 'double' }" :disabled="periodSaving[cs.id]" @click="setPeriodMode(cs, 'double')">連續兩節</button>
-            </div>
-            <span class="saved" :class="{ show: periodSaved[cs.id] }"><AppIcon name="checkCircle" size="sm" />已儲存</span>
-          </div>
-        </div>
       </section>
     </template>
   </div>
@@ -289,7 +362,17 @@ async function removeOne(date, csId) {
 
 .period-list { display: flex; flex-direction: column; }
 .period-row { display: flex; align-items: center; gap: 14px; padding: 10px 4px; border-top: 1px solid var(--border); }
-.period-name { flex: 1; font-weight: 600; }
+.period-name { flex: 1; font-weight: 600; min-width: 140px; }
+.weekdays { display: inline-flex; gap: 4px; }
+.wd { min-width: 34px; min-height: 34px; padding: 0; border-radius: 50%; font-size: 13px; color: var(--text-dim); }
+.wd.on { background: var(--primary); border-color: var(--primary); color: #fff; font-weight: 700; }
+.wd.on:hover { background: var(--primary-dark); color: #fff; }
+.mode-switch { width: 100%; }
+.mode-switch button { flex: 1; font-size: 13px; }
+.preview { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.preview li { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.preview-subjects { font-size: 13px; color: var(--text); }
+.small-box { font-size: 13px; }
 .saved { display: inline-flex; align-items: center; gap: 4px; color: var(--success); font-size: 13px; opacity: 0; transition: opacity .2s; width: 70px; }
 .saved.show { opacity: 1; }
 

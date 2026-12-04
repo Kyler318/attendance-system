@@ -19,7 +19,7 @@ router.get(
   h(async (req, res) => {
     const rows = await db
       .prepare(
-        `SELECT cs.id, cs.homeroom_teacher, cs.period_mode, c.name AS class_name, s.name AS subject_name
+        `SELECT cs.id, cs.homeroom_teacher, cs.period_mode, cs.weekdays, c.name AS class_name, s.name AS subject_name
        FROM class_subjects cs
        JOIN classes c ON c.id = cs.class_id
        JOIN subjects s ON s.id = cs.subject_id
@@ -62,14 +62,23 @@ router.get('/meta', (req, res) => {
   res.json(metaFor(req.query.classType));
 });
 
-// 科目固定堂數(單課 / 連續兩節)
+// 科目設定:固定堂數(單課 / 連續兩節)、每星期上堂日子
 router.put(
-  '/class-subjects/:id/period-mode',
+  '/class-subjects/:id/settings',
   requireClassSubjectAccess,
   h(async (req, res) => {
-    const { periodMode } = req.body || {};
-    if (!['single', 'double'].includes(periodMode)) return res.status(400).json({ error: '無效嘅堂數' });
-    await db.prepare('UPDATE class_subjects SET period_mode = ? WHERE id = ?').run(periodMode, req.classSubject.id);
+    const { periodMode, weekdays } = req.body || {};
+    if (periodMode !== undefined) {
+      if (!['single', 'double'].includes(periodMode)) return res.status(400).json({ error: '無效嘅堂數' });
+      await db.prepare('UPDATE class_subjects SET period_mode = ? WHERE id = ?').run(periodMode, req.classSubject.id);
+    }
+    if (weekdays !== undefined) {
+      if (!Array.isArray(weekdays) || !weekdays.every((d) => Number.isInteger(d) && d >= 0 && d <= 6)) {
+        return res.status(400).json({ error: '無效嘅上課日' });
+      }
+      const value = [...new Set(weekdays)].sort().join(',');
+      await db.prepare('UPDATE class_subjects SET weekdays = ? WHERE id = ?').run(value, req.classSubject.id);
+    }
     res.json({ ok: true });
   })
 );
@@ -112,28 +121,36 @@ router.get(
 router.post(
   '/holidays',
   h(async (req, res) => {
+    // 兩種寫法:pairs = [{ classSubjectId, date }](按上課日自動計好);或者 classSubjectIds × dates(自訂科目)
     const { classSubjectIds, dates, action } = req.body || {};
     const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
-    if (
-      !Array.isArray(classSubjectIds) || !classSubjectIds.length ||
-      !Array.isArray(dates) || !dates.length || !dates.every((d) => DATE_RE.test(d)) ||
-      !['add', 'remove'].includes(action)
-    ) {
+    const pairs = Array.isArray(req.body?.pairs)
+      ? req.body.pairs.map((p) => ({ id: Number(p.classSubjectId), date: p.date }))
+      : Array.isArray(classSubjectIds) && Array.isArray(dates)
+        ? classSubjectIds.flatMap((id) => dates.map((d) => ({ id: Number(id), date: d })))
+        : [];
+    if (!pairs.length || !pairs.every((p) => Number.isInteger(p.id) && DATE_RE.test(p.date)) || !['add', 'remove'].includes(action)) {
       return res.status(400).json({ error: '請揀日子同科目' });
     }
-    const ids = [...new Set(classSubjectIds.map(Number))];
+    const ids = [...new Set(pairs.map((p) => p.id))];
     const owned = await db
       .prepare('SELECT id FROM class_subjects WHERE teacher_id = ? AND id = ANY(?::int[])')
       .all(req.user.id, ids);
     if (owned.length !== ids.length) return res.status(403).json({ error: '你冇其中某啲班級科目嘅權限' });
-    const uniqDates = [...new Set(dates)];
+    const uniq = [...new Map(pairs.map((p) => [`${p.id}|${p.date}`, p])).values()];
     if (action === 'add') {
-      const rows = ids.flatMap((id) => uniqDates.map((d) => [id, d, req.user.id]));
-      await db.insertMany('INSERT INTO holidays (class_subject_id, date, created_by)', rows, 'ON CONFLICT (class_subject_id, date) DO NOTHING');
+      await db.insertMany(
+        'INSERT INTO holidays (class_subject_id, date, created_by)',
+        uniq.map((p) => [p.id, p.date, req.user.id]),
+        'ON CONFLICT (class_subject_id, date) DO NOTHING'
+      );
     } else {
       await db
-        .prepare('DELETE FROM holidays WHERE class_subject_id = ANY(?::int[]) AND date = ANY(?::text[])')
-        .run(ids, uniqDates);
+        .prepare(
+          `DELETE FROM holidays hd USING unnest(?::int[], ?::text[]) AS x(cs_id, d)
+           WHERE hd.class_subject_id = x.cs_id AND hd.date = x.d`
+        )
+        .run(uniq.map((p) => p.id), uniq.map((p) => p.date));
     }
     res.json({ ok: true });
   })
@@ -443,10 +460,11 @@ router.post(
   requireClassSubjectAccess,
   h(async (req, res) => {
     const { name, date } = req.body || {};
+    const kind = req.body?.kind === 'quiz' ? 'quiz' : 'major';
     if (!name || !date) return res.status(400).json({ error: '請輸入測驗名稱同日期' });
     const info = await db
-      .prepare('INSERT INTO tests (class_subject_id, name, date, created_by) VALUES (?,?,?,?) RETURNING id')
-      .run(req.classSubject.id, name, date, req.user.id);
+      .prepare('INSERT INTO tests (class_subject_id, name, date, created_by, kind) VALUES (?,?,?,?,?) RETURNING id')
+      .run(req.classSubject.id, name, date, req.user.id, kind);
     res.status(201).json({ id: info.lastInsertRowid });
   })
 );

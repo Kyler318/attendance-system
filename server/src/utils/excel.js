@@ -215,7 +215,9 @@ async function buildClassExportWorkbook({
   }
 
   const colLetter = (col) => sheet.getColumn(col).letter;
-  const latestTest = tests && tests.length ? tests[tests.length - 1] : null;
+  // 範本只有一格「大測」:用最近一次大測(小測唔入呢格)
+  const majorTests = (tests || []).filter((t) => (t.kind || 'major') === 'major');
+  const latestTest = majorTests.length ? majorTests[majorTests.length - 1] : null;
   const bySlot = new Map(placed.map((p) => [p.slot, p.student]));
 
   for (let slot = 1; slot <= maxSlot; slot += 1) {

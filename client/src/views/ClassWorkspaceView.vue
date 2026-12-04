@@ -21,7 +21,7 @@ const meta = ref({ presetScores: [100, 80, 60, 40], singleStatusOptions: [], dou
 const activeTab = ref('daily');
 const tabs = [
   { key: 'daily', label: '今日課堂記錄', icon: 'clipboard' },
-  { key: 'tests', label: '大測', icon: 'award' },
+  { key: 'tests', label: '大測 / 小測', icon: 'award' },
   { key: 'records', label: '查看記錄', icon: 'users' },
   { key: 'export', label: '匯出 Excel', icon: 'file' },
 ];
@@ -62,6 +62,15 @@ function shiftDay(n) {
   const d = toDate(dailyDate.value);
   d.setDate(d.getDate() + n);
   dailyDate.value = localDateStr(d);
+}
+// 跳去上 / 下個月同一日(月尾就跳去嗰個月最後一日)
+function shiftMonth(n) {
+  const d = toDate(dailyDate.value);
+  const day = d.getDate();
+  const target = new Date(d.getFullYear(), d.getMonth() + n, 1);
+  const last = new Date(target.getFullYear(), target.getMonth() + 1, 0).getDate();
+  target.setDate(Math.min(day, last));
+  dailyDate.value = localDateStr(target);
 }
 
 // ---- 今日課堂記錄 (出席 / 表現分 / 堂課分 合併一齊填,一次過儲存) ----
@@ -292,13 +301,14 @@ function setAttendance(studentId, status) {
   }
   const empty = !isFilled(lessonScores[studentId]);
   if (!isAbsent(studentId)) {
-    if (empty && !blankLessonIds.has(studentId)) {
+    // 堂課分係空,或者係之前缺席自動變嘅 0,就自動填返 100
+    if ((empty || (autoLessonIds.has(studentId) && Number(lessonScores[studentId]) === 0)) && !blankLessonIds.has(studentId)) {
       lessonScores[studentId] = DEFAULT_LESSON_SCORE;
       autoLessonIds.add(studentId);
     }
   } else if (autoLessonIds.has(studentId)) {
-    delete lessonScores[studentId];
-    autoLessonIds.delete(studentId);
+    // 自動填 / 快速套用嘅堂課分,改做缺席就變 0(老師逐個揀過嘅分就唔郁)
+    lessonScores[studentId] = 0;
   }
 }
 function setLessonScore(studentId, v) {
@@ -339,7 +349,8 @@ function applyBulkLesson() {
   for (const s of dailyRoster.value) {
     if (!hasAttendance(s.id) || isExempt(s.id)) continue;
     lessonScores[s.id] = isAbsent(s.id) ? 0 : Number(bulkLessonScore.value);
-    autoLessonIds.delete(s.id);
+    // 快速套用嘅分當自動分處理:之後改做缺席會自動變 0
+    autoLessonIds.add(s.id);
     blankLessonIds.delete(s.id);
   }
 }
@@ -479,6 +490,7 @@ const tests = ref([]);
 const testsLoading = ref(false);
 const newTestName = ref('');
 const newTestDate = ref(todayStr());
+const newTestKind = ref('major'); // major 大測 / quiz 小測
 const selectedTestId = ref(null);
 const testScores = reactive({});
 // 大測改正:派卷後學生改正,原始分 +10(最多 100)
@@ -531,7 +543,7 @@ async function createTest() {
     testErr.value = '請輸入測驗名稱同日期';
     return;
   }
-  await http.post(`/teacher/class-subjects/${csId.value}/tests`, { name: newTestName.value, date: newTestDate.value });
+  await http.post(`/teacher/class-subjects/${csId.value}/tests`, { name: newTestName.value, date: newTestDate.value, kind: newTestKind.value });
   newTestName.value = '';
   await loadTests();
 }
@@ -640,16 +652,20 @@ onMounted(async () => {
         <div class="control">
           <span class="control-label"><AppIcon name="calendar" size="sm" />日期</span>
           <div class="date-nav">
-            <button class="ghost sm icon-btn" aria-label="前一日" @click="shiftDay(-1)"><AppIcon name="chevronLeft" size="sm" /></button>
+            <button class="ghost sm icon-btn month-btn" aria-label="上個月" title="上個月" @click="shiftMonth(-1)">«</button>
+            <button class="ghost sm icon-btn" aria-label="前一日" title="前一日" @click="shiftDay(-1)"><AppIcon name="chevronLeft" size="sm" /></button>
             <DatePicker v-model="dateModel" :attributes="calAttributes" locale="zh-TW" :first-day-of-week="1" color="teal" :popover="{ placement: 'bottom-start' }">
               <template #default="{ togglePopover }">
                 <button class="date-btn" :class="{ holiday: isHoliday }" aria-label="揀日期" @click="togglePopover">
+                  <AppIcon name="calendar" size="sm" />
                   <span class="num">{{ fullDateWeek(dailyDate) }}</span>
                   <i v-if="calRecorded.includes(dailyDate)" class="done-dot" title="已點名" />
+                  <span class="caret" aria-hidden="true">▾</span>
                 </button>
               </template>
             </DatePicker>
-            <button class="ghost sm icon-btn" aria-label="後一日" @click="shiftDay(1)"><AppIcon name="chevronRight" size="sm" /></button>
+            <button class="ghost sm icon-btn" aria-label="後一日" title="後一日" @click="shiftDay(1)"><AppIcon name="chevronRight" size="sm" /></button>
+            <button class="ghost sm icon-btn month-btn" aria-label="下個月" title="下個月" @click="shiftMonth(1)">»</button>
             <button v-if="dailyDate !== todayStr()" class="ghost sm" @click="dailyDate = todayStr()">今日</button>
           </div>
         </div>
@@ -806,7 +822,11 @@ onMounted(async () => {
       <div class="row create-test">
         <h2 class="section-title">新增測驗</h2>
         <div class="spacer" />
-        <input v-model="newTestName" placeholder="測驗名稱" aria-label="測驗名稱" />
+        <div class="segmented" role="radiogroup" aria-label="測驗類型">
+          <button role="radio" :aria-checked="newTestKind === 'major'" :class="{ active: newTestKind === 'major' }" @click="newTestKind = 'major'">大測</button>
+          <button role="radio" :aria-checked="newTestKind === 'quiz'" :class="{ active: newTestKind === 'quiz' }" @click="newTestKind = 'quiz'">小測</button>
+        </div>
+        <input v-model="newTestName" :placeholder="newTestKind === 'quiz' ? '小測名稱' : '大測名稱'" aria-label="測驗名稱" />
         <input type="date" v-model="newTestDate" aria-label="測驗日期" />
         <button class="primary" @click="createTest"><AppIcon name="plus" size="sm" />新增測驗</button>
       </div>
@@ -823,7 +843,7 @@ onMounted(async () => {
             :aria-pressed="selectedTestId === t.id"
             @click="selectTest(t.id)"
           >
-            <span class="test-name">{{ t.name }}</span>
+            <span class="test-name"><span class="kind-tag" :class="t.kind === 'quiz' ? 'quiz' : 'major'">{{ t.kind === 'quiz' ? '小測' : '大測' }}</span>{{ t.name }}</span>
             <span class="test-date num">{{ t.date }}</span>
           </button>
           <span v-if="tests.length === 0" class="muted">未有測驗,請先新增</span>
@@ -917,6 +937,8 @@ onMounted(async () => {
 .control .segmented button { gap: 5px; }
 .date-nav { display: flex; align-items: center; gap: 4px; }
 .icon-btn { min-width: 34px; padding: 0 6px; }
+.month-btn { font-size: 17px; font-weight: 700; color: var(--text-dim); }
+.caret { font-size: 11px; color: var(--text-faint); }
 .date-btn { display: inline-flex; align-items: center; gap: 8px; min-height: 38px; padding: 6px 14px; font-weight: 600; background: #fff; border-color: var(--border-strong); }
 .date-btn:hover { border-color: var(--primary); color: var(--primary); }
 .date-btn.holiday { color: var(--text-faint); text-decoration: line-through; }
@@ -1011,7 +1033,11 @@ tbody tr.row-absent .att-score { color: var(--danger); }
 .final-score.bumped { color: var(--success); }
 .test-list { display: flex; flex-wrap: wrap; gap: 8px; }
 .test-chip { flex-direction: column; align-items: flex-start; gap: 0; min-height: 52px; padding: 6px 14px; }
-.test-name { font-weight: 600; }
+.test-name { font-weight: 600; display: inline-flex; align-items: center; gap: 6px; }
+.kind-tag { font-size: 11px; padding: 0 6px; border-radius: 999px; font-weight: 700; }
+.kind-tag.major { background: var(--primary-bg); color: var(--primary-dark); }
+.kind-tag.quiz { background: var(--accent-bg); color: var(--accent); }
+.test-chip.active .kind-tag { background: rgba(255,255,255,.22); color: #fff; }
 .test-date { font-size: 12px; color: var(--text-faint); }
 .test-chip.active { background: var(--primary); border-color: var(--primary); color: #fff; }
 .test-chip.active .test-date { color: rgba(255, 255, 255, .8); }

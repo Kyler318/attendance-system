@@ -77,6 +77,7 @@ async function gatherClassExportData(classSubject) {
     id: t.id,
     name: t.name,
     date: t.date,
+    kind: t.kind || 'major',
     scores: new Map(allScores.filter((r) => r.test_id === t.id).map((r) => [r.student_id, r.score])),
   }));
 
@@ -116,7 +117,7 @@ async function buildRecordsPayload(classSubject) {
     performance: mapToObj(data.performanceMap),
     lessonScore: mapToObj(data.lessonScoreMap),
     exempt: Object.fromEntries(Array.from(data.exemptMap, ([d, ids]) => [d, Array.from(ids)])),
-    tests: data.tests.map((t) => ({ id: t.id, name: t.name, date: t.date, scores: Object.fromEntries(t.scores.entries()) })),
+    tests: data.tests.map((t) => ({ id: t.id, name: t.name, date: t.date, kind: t.kind, scores: Object.fromEntries(t.scores.entries()) })),
   };
 }
 

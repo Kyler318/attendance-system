@@ -29,7 +29,7 @@ const views = [
   { key: 'attendance', label: '出席', icon: 'checkCircle' },
   { key: 'performance', label: '表現', icon: 'award' },
   { key: 'lessonScore', label: '堂課', icon: 'book' },
-  { key: 'tests', label: '大測', icon: 'file' },
+  { key: 'tests', label: '大測 / 小測', icon: 'file' },
 ];
 
 // 下拉選單按班級分組,方便搵
@@ -145,6 +145,29 @@ const students = computed(() => {
   return data.value.students.filter((s) => s.name.includes(q) || String(s.seatNo) === q);
 });
 
+// 平時分權重(%):出席 20、堂課 25、課堂表現 20、大測 20、小測 15。
+// 總成績 = 平時分 × 70% + 考試 × 30%(考試唔喺系統入面)
+const WEIGHTS = { att: 20, lesson: 25, perf: 20, test: 20, quiz: 15 };
+const WEIGHT_LABELS = { att: '出席', lesson: '堂課', perf: '表現', test: '大測', quiz: '小測' };
+const majorTests = computed(() => (data.value?.tests || []).filter((t) => (t.kind || 'major') === 'major'));
+const quizTests = computed(() => (data.value?.tests || []).filter((t) => t.kind === 'quiz'));
+const scoreOf = (t, sid) => ((t.scores[sid] ?? null) === null ? null : Number(t.scores[sid]));
+// 某個學生某個項目未有任何分數,就唔計嗰項,其餘項目按比例攤分
+function usualScore(parts) {
+  let sum = 0;
+  let w = 0;
+  for (const k of Object.keys(WEIGHTS)) {
+    if (parts[k] === null || parts[k] === undefined) continue;
+    sum += parts[k] * WEIGHTS[k];
+    w += WEIGHTS[k];
+  }
+  if (!w) return { usual: null, missing: Object.keys(WEIGHTS) };
+  return {
+    usual: Math.round((sum / w) * 10) / 10,
+    missing: Object.keys(WEIGHTS).filter((k) => parts[k] === null || parts[k] === undefined),
+  };
+}
+
 // 每個學生嘅統計(只計目前篩選嘅月份)
 function studentStats(s) {
   const ds = dates.value;
@@ -157,11 +180,16 @@ function studentStats(s) {
     attDays: recorded.length,
     perf: avg(ds.map((d) => val('performance', d, s.id))),
     lesson: avg(ds.map((d) => val('lessonScore', d, s.id))),
-    test: avg((data.value?.tests || []).map((t) => (t.scores[s.id] ?? null) === null ? null : Number(t.scores[s.id]))),
+    test: avg(majorTests.value.map((t) => scoreOf(t, s.id))),
+    quiz: avg(quizTests.value.map((t) => scoreOf(t, s.id))),
   };
 }
+function withUsual(st) {
+  const { usual, missing } = usualScore(st);
+  return { ...st, usual, weighted: usual === null ? null : Math.round(usual * 0.7 * 10) / 10, missing };
+}
 const summaryRows = computed(() => {
-  const rows = students.value.map((s) => ({ ...s, ...studentStats(s) }));
+  const rows = students.value.map((s) => ({ ...s, ...withUsual(studentStats(s)) }));
   const k = sortKey.value;
   return rows.sort((a, b) => {
     if (k === 'seat') return (a.seatNo - b.seatNo) * sortDir.value;
@@ -192,8 +220,9 @@ const overall = computed(() => {
     att: collect('attendance'),
     perf: collect('performance'),
     lesson: collect('lessonScore'),
-    tests: data.value.tests.length,
-    test: avg(data.value.tests.flatMap((t) => all.map((s) => (t.scores[s.id] ?? null) === null ? null : Number(t.scores[s.id])))),
+    tests: majorTests.value.length,
+    test: avg(majorTests.value.flatMap((t) => all.map((s) => scoreOf(t, s.id)))),
+    usual: avg(all.map((s) => withUsual(studentStats(s)).usual)),
   };
 });
 
@@ -263,6 +292,7 @@ const isEmpty = computed(() => data.value && data.value.dates.length === 0 && da
         <div class="stat"><span class="stat-label">平均表現分</span><span class="stat-val num" :class="tone(overall.perf)">{{ fmt(overall.perf) }}</span></div>
         <div class="stat"><span class="stat-label">平均堂課分</span><span class="stat-val num" :class="tone(overall.lesson)">{{ fmt(overall.lesson) }}</span></div>
         <div class="stat"><span class="stat-label">大測平均<template v-if="overall.tests">({{ overall.tests }} 次)</template></span><span class="stat-val num" :class="tone(overall.test)">{{ fmt(overall.test) }}</span></div>
+        <div class="stat stat-usual"><span class="stat-label">全班平時分</span><span class="stat-val num" :class="tone(overall.usual)">{{ fmt(overall.usual) }}</span></div>
       </div>
 
       <div v-if="data.students.length === 0" class="info-box">呢個班級未有花名冊,請先喺「班級 / 科目 / 指派」上傳。</div>
@@ -301,7 +331,10 @@ const isEmpty = computed(() => data.value && data.value.dates.length === 0 && da
                 <th class="sortable" @click="sortBy('absent')">缺席次數 {{ sortMark('absent') }}</th>
                 <th class="sortable" @click="sortBy('perf')">表現平均 {{ sortMark('perf') }}</th>
                 <th class="sortable" @click="sortBy('lesson')">堂課平均 {{ sortMark('lesson') }}</th>
-                <th class="sortable" @click="sortBy('test')">大測平均 {{ sortMark('test') }}</th>
+                <th class="sortable" @click="sortBy('test')">大測 {{ sortMark('test') }}</th>
+                <th class="sortable" @click="sortBy('quiz')">小測 {{ sortMark('quiz') }}</th>
+                <th class="sortable usual-th" @click="sortBy('usual')" title="出席 20%、堂課 25%、表現 20%、大測 20%、小測 15%">平時分 {{ sortMark('usual') }}</th>
+                <th class="sortable usual-th" @click="sortBy('weighted')" title="平時分 × 70%,加考試 × 30% 就係總成績">佔總成績 70% {{ sortMark('weighted') }}</th>
               </tr>
             </thead>
             <tbody>
@@ -318,21 +351,31 @@ const isEmpty = computed(() => data.value && data.value.dates.length === 0 && da
                 <td><span class="pill num" :class="tone(r.perf)">{{ fmt(r.perf) }}</span></td>
                 <td><span class="pill num" :class="tone(r.lesson)">{{ fmt(r.lesson) }}</span></td>
                 <td><span class="pill num" :class="tone(r.test)">{{ fmt(r.test) }}</span></td>
+                <td><span class="pill num" :class="tone(r.quiz)">{{ fmt(r.quiz) }}</span></td>
+                <td class="usual-td">
+                  <span class="usual num" :class="tone(r.usual)">{{ fmt(r.usual) }}</span>
+                  <span v-if="r.usual !== null && r.missing.length" class="missing-note" :title="`未有${r.missing.map((k) => WEIGHT_LABELS[k]).join('、')}記錄,呢啲項目唔計,其餘按比例計`">*</span>
+                </td>
+                <td class="usual-td num">{{ fmt(r.weighted) }}</td>
               </tr>
             </tbody>
           </table>
         </div>
+        <p v-if="view === 'summary'" class="muted weights-note">
+          平時分 = 出席 20% + 堂課 25% + 課堂表現 20% + 大測 20% + 小測 15%;總成績 = 平時分 × 70% + 考試 × 30%。
+          有 <b>*</b> 嘅學生有啲項目未有記錄,呢啲項目唔計,其餘項目按比例計(滑鼠移到 * 睇係邊項)。
+        </p>
 
         <!-- 測驗 -->
         <div v-else-if="view === 'tests'" class="table-wrap">
-          <p v-if="data.tests.length === 0" class="muted pad">暫時未有大測。</p>
+          <p v-if="data.tests.length === 0" class="muted pad">暫時未有大測或小測。</p>
           <table v-else class="grid">
             <thead>
               <tr>
                 <th class="sticky c1">學號</th>
                 <th class="sticky c2 left">姓名</th>
                 <th v-for="t in data.tests" :key="t.id" class="date-th">
-                  <div class="test-name">{{ t.name }}</div>
+                  <div class="test-name"><span class="kind" :class="t.kind === 'quiz' ? 'quiz' : 'major'">{{ t.kind === 'quiz' ? '小測' : '大測' }}</span>{{ t.name }}</div>
                   <div class="wd">{{ dayMonth(t.date) }}</div>
                   <div class="test-avg" :class="tone(testAvg(t))">平均 {{ fmt(testAvg(t)) }}</div>
                 </th>
@@ -410,7 +453,7 @@ const isEmpty = computed(() => data.value && data.value.dates.length === 0 && da
 .empty-state p { margin: 0; }
 .skeleton { height: 18px; border-radius: 6px; background: var(--surface-2); margin: 10px 0; }
 
-.stats { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 10px; }
+.stats { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 10px; }
 .stat {
   background: var(--card-bg); border: 1px solid var(--border); border-radius: var(--radius-sm);
   padding: 10px 12px; display: flex; flex-direction: column; gap: 2px; box-shadow: var(--shadow);
@@ -450,6 +493,17 @@ thead .sticky { z-index: 3; background: var(--surface-2); }
 .fixed-bar input { flex: 1; max-width: 320px; }
 .test-name { max-width: 110px; overflow: hidden; text-overflow: ellipsis; }
 .avg-th, .avg-td { background: var(--primary-bg); font-weight: 600; }
+.usual-th { background: var(--accent-bg) !important; color: var(--accent); }
+.usual-td { background: #fffaf2; }
+.usual { font-weight: 800; font-size: 15px; }
+.usual.good { color: var(--success); }
+.usual.low, .usual.zero { color: var(--danger); }
+.missing-note { color: var(--accent); font-weight: 700; cursor: help; margin-left: 2px; }
+.weights-note { font-size: 12.5px; margin: 8px 0 0; }
+.kind { display: inline-block; font-size: 10.5px; padding: 0 5px; margin-right: 4px; border-radius: 999px; font-weight: 700; }
+.kind.major { background: var(--primary-bg); color: var(--primary-dark); }
+.kind.quiz { background: var(--accent-bg); color: var(--accent); }
+.stat-usual { border-color: var(--accent-border); background: #fffaf2; }
 tfoot td { background: var(--surface-2); font-weight: 600; font-size: 12.5px; color: var(--text-dim); border-top: 1px solid var(--border-strong); }
 tfoot .sticky { background: var(--surface-2); }
 
