@@ -127,10 +127,13 @@ function avg(list) {
   if (!nums.length) return null;
   return Math.round((nums.reduce((a, b) => a + b, 0) / nums.length) * 10) / 10;
 }
+// 合格分數:普中 50 分、職中 60 分
+const passMark = computed(() => (data.value?.classType === 'vocational' ? 60 : 50));
+const classTypeLabel = computed(() => (data.value?.classType === 'vocational' ? '職中' : '普中'));
 function tone(v) {
   if (v === null || v === undefined) return 'empty';
   if (v >= 90) return 'good';
-  if (v >= 60) return 'mid';
+  if (v >= passMark.value) return 'mid';
   if (v > 0) return 'low';
   return 'zero';
 }
@@ -223,6 +226,10 @@ const overall = computed(() => {
     tests: majorTests.value.length,
     test: avg(majorTests.value.flatMap((t) => all.map((s) => scoreOf(t, s.id)))),
     usual: avg(all.map((s) => withUsual(studentStats(s)).usual)),
+    usualFail: all.filter((s) => {
+      const u = withUsual(studentStats(s)).usual;
+      return u !== null && u < passMark.value;
+    }).length,
   };
 });
 
@@ -292,7 +299,7 @@ const isEmpty = computed(() => data.value && data.value.dates.length === 0 && da
         <div class="stat"><span class="stat-label">平均表現分</span><span class="stat-val num" :class="tone(overall.perf)">{{ fmt(overall.perf) }}</span></div>
         <div class="stat"><span class="stat-label">平均堂課分</span><span class="stat-val num" :class="tone(overall.lesson)">{{ fmt(overall.lesson) }}</span></div>
         <div class="stat"><span class="stat-label">大測平均<template v-if="overall.tests">({{ overall.tests }} 次)</template></span><span class="stat-val num" :class="tone(overall.test)">{{ fmt(overall.test) }}</span></div>
-        <div class="stat stat-usual"><span class="stat-label">全班平時分</span><span class="stat-val num" :class="tone(overall.usual)">{{ fmt(overall.usual) }}</span></div>
+        <div class="stat stat-usual"><span class="stat-label">全班平時分</span><span class="stat-val num" :class="tone(overall.usual)">{{ fmt(overall.usual) }}</span><span v-if="overall.usualFail" class="fail-count">{{ overall.usualFail }} 人不合格</span></div>
       </div>
 
       <div v-if="data.students.length === 0" class="info-box">呢個班級未有花名冊,請先喺「班級 / 科目 / 指派」上傳。</div>
@@ -312,9 +319,10 @@ const isEmpty = computed(() => data.value && data.value.dates.length === 0 && da
         </div>
 
         <div class="legend muted">
+          <span class="pass-note">{{ classTypeLabel }} {{ passMark }} 分合格</span>
           <span><i class="sw good" />90 或以上</span>
-          <span><i class="sw mid" />60–89</span>
-          <span><i class="sw low" />60 以下</span>
+          <span><i class="sw mid" />合格 {{ passMark }}–89</span>
+          <span><i class="sw low" />不合格(低過 {{ passMark }})</span>
           <span><i class="sw zero" />0 分 / 缺席</span>
           <span><i class="sw exempt" />豁免(唔計分)</span>
           <span><i class="sw empty" />未有記錄</span>
@@ -472,6 +480,10 @@ const isEmpty = computed(() => data.value && data.value.dates.length === 0 && da
 .legend span { display: inline-flex; align-items: center; gap: 5px; }
 .sw { width: 12px; height: 12px; border-radius: 3px; display: inline-block; border: 1px solid var(--border); }
 .pad { padding: 12px; margin: 0; }
+.pass-note { font-weight: 700; color: var(--text); padding: 0 8px; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--border); }
+.fail-count { font-size: 12px; font-weight: 700; color: var(--danger); }
+.cell.low { color: var(--danger) !important; }
+.pill.low { color: var(--danger) !important; }
 
 .grid { border-collapse: separate; border-spacing: 0; }
 .grid th, .grid td { white-space: nowrap; padding: 6px 8px; text-align: center; }

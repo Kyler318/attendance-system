@@ -83,6 +83,7 @@ async function gatherClassExportData(classSubject) {
 
   return {
     className: cls?.name || '',
+    classType: cls?.class_type || 'general',
     subjectName: subject?.name || '',
     homeroomTeacher: classSubject.homeroom_teacher || '',
     students,
@@ -109,6 +110,7 @@ async function buildRecordsPayload(classSubject) {
   };
   return {
     className: data.className,
+    classType: data.classType,
     subjectName: data.subjectName,
     homeroomTeacher: data.homeroomTeacher,
     students: data.students,

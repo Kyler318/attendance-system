@@ -47,10 +47,12 @@ const toDate = (str) => {
   return new Date(y, m - 1, d);
 };
 const calAttributes = computed(() => [
-  { key: 'recorded', dot: 'green', dates: calRecorded.value.map(toDate), popover: { label: '已點名', visibility: 'hover' } },
-  { key: 'holiday', content: { class: 'cal-holiday' }, dates: calHolidays.value.map(toDate), popover: { label: '放假', visibility: 'hover' } },
+  // 成格塗色:綠色 = 已點名,灰色 = 放假(cell-fill 嘅樣式喺 style.css)
+  { key: 'recorded', highlight: { color: 'green', fillMode: 'light', class: 'cell-fill fill-recorded' }, dates: calRecorded.value.map(toDate), popover: { label: '已點名', visibility: 'hover' } },
+  { key: 'holiday', highlight: { color: 'gray', fillMode: 'light', class: 'cell-fill fill-holiday' }, content: { class: 'cal-holiday' }, dates: calHolidays.value.map(toDate), popover: { label: '放假', visibility: 'hover' } },
   // dates 係空陣列嘅 attribute 會令 V-Calendar 報錯,先過濾走
 ].filter((a) => a.dates.length));
+const selectAttr = { highlight: { color: 'teal', fillMode: 'solid', class: 'cell-fill fill-selected' } };
 const isHoliday = computed(() => calHolidays.value.includes(dailyDate.value));
 const dateModel = computed({
   get: () => toDate(dailyDate.value),
@@ -654,14 +656,21 @@ onMounted(async () => {
           <div class="date-nav">
             <button class="ghost sm icon-btn month-btn" aria-label="上個月" title="上個月" @click="shiftMonth(-1)">«</button>
             <button class="ghost sm icon-btn" aria-label="前一日" title="前一日" @click="shiftDay(-1)"><AppIcon name="chevronLeft" size="sm" /></button>
-            <DatePicker v-model="dateModel" :attributes="calAttributes" locale="zh-TW" :first-day-of-week="1" color="teal" :popover="{ placement: 'bottom-start' }">
+            <DatePicker v-model="dateModel" :attributes="calAttributes" :select-attribute="selectAttr" locale="zh-TW" color="teal" :popover="{ placement: 'bottom-start' }">
               <template #default="{ togglePopover }">
                 <button class="date-btn" :class="{ holiday: isHoliday }" aria-label="揀日期" @click="togglePopover">
                   <AppIcon name="calendar" size="sm" />
                   <span class="num">{{ fullDateWeek(dailyDate) }}</span>
-                  <i v-if="calRecorded.includes(dailyDate)" class="done-dot" title="已點名" />
+                  <span v-if="calRecorded.includes(dailyDate)" class="rec-tag">已點名</span>
                   <span class="caret" aria-hidden="true">▾</span>
                 </button>
+              </template>
+              <template #footer>
+                <div class="cal-legend">
+                  <span><i class="lg recorded" />已點名</span>
+                  <span><i class="lg holiday" />放假</span>
+                  <span><i class="lg none" />未點名</span>
+                </div>
               </template>
             </DatePicker>
             <button class="ghost sm icon-btn" aria-label="後一日" title="後一日" @click="shiftDay(1)"><AppIcon name="chevronRight" size="sm" /></button>
@@ -938,6 +947,7 @@ onMounted(async () => {
 .date-nav { display: flex; align-items: center; gap: 4px; }
 .icon-btn { min-width: 34px; padding: 0 6px; }
 .month-btn { font-size: 17px; font-weight: 700; color: var(--text-dim); }
+.rec-tag { font-size: 11.5px; font-weight: 700; padding: 1px 8px; border-radius: 4px; background: #c9eed6; color: var(--success); }
 .caret { font-size: 11px; color: var(--text-faint); }
 .date-btn { display: inline-flex; align-items: center; gap: 8px; min-height: 38px; padding: 6px 14px; font-weight: 600; background: #fff; border-color: var(--border-strong); }
 .date-btn:hover { border-color: var(--primary); color: var(--primary); }

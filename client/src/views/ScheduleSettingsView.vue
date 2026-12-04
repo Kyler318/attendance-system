@@ -110,14 +110,14 @@ const toDate = (s) => {
   return new Date(y, m - 1, d);
 };
 const attributes = computed(() => [
-  { key: 'today', dot: { style: { backgroundColor: 'var(--accent)' } }, dates: new Date() },
+  { key: 'today', content: { class: 'cal-today' }, dates: new Date() },
   {
     key: 'holiday',
-    highlight: { color: 'gray', fillMode: 'light' },
+    highlight: { color: 'gray', fillMode: 'light', class: 'cell-fill fill-holiday' },
     dates: holidayDatesForChecked.value.map(toDate),
     popover: { label: '已設為放假', visibility: 'hover' },
   },
-  { key: 'selected', highlight: { color: 'teal', fillMode: 'solid' }, dates: selectedDates.value.map(toDate) },
+  { key: 'selected', highlight: { color: 'teal', fillMode: 'solid', class: 'cell-fill fill-selected' }, dates: selectedDates.value.map(toDate) },
   // dates 係空陣列嘅 attribute 會令 V-Calendar 報錯,先過濾走
 ].filter((a) => !Array.isArray(a.dates) || a.dates.length));
 
@@ -332,10 +332,10 @@ async function removeOne(date, csId) {
 .cal-wrap { border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 8px; background: #fff; }
 .legend { display: flex; gap: 14px; font-size: 12px; padding: 6px 8px 2px; }
 .legend span { display: inline-flex; align-items: center; gap: 5px; }
-.sw { width: 12px; height: 12px; border-radius: 50%; display: inline-block; }
+.sw { width: 14px; height: 14px; border-radius: 3px; display: inline-block; }
 .sw.sel { background: var(--primary); }
 .sw.hol { background: #e2e8f0; }
-.sw.today { background: var(--accent); width: 6px; height: 6px; }
+.sw.today { background: transparent; border: 2px solid var(--accent); }
 
 .side { display: flex; flex-direction: column; gap: 14px; }
 .side-block { border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 10px 12px; background: var(--surface-2); }
