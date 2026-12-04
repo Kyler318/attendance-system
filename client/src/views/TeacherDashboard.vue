@@ -19,6 +19,14 @@ onMounted(async () => {
       <h1 class="page-title">我負責嘅班級</h1>
       <p class="muted" style="margin: 4px 0 0">揀一個班級開始今日點名同評分</p>
     </div>
+    <router-link :to="{ name: 'teacher-schedule' }" class="card settings-link">
+      <span class="settings-icon"><AppIcon name="calendar" /></span>
+      <span class="settings-text">
+        <b>放假及堂數設定</b>
+        <span class="muted">揀放假日子(可多選日子同科目)、設定每科固定單課或連續兩節</span>
+      </span>
+      <AppIcon name="chevronRight" class="go" />
+    </router-link>
     <div v-if="loading" class="grid">
       <div v-for="i in 3" :key="i" class="card skeleton" />
     </div>
@@ -34,11 +42,13 @@ onMounted(async () => {
         class="card class-card"
       >
         <div class="class-head">
-          <span class="class-mark">{{ cs.class_name?.slice(0, 2) }}</span>
+          <h3>{{ cs.class_name }}</h3>
           <AppIcon name="chevronRight" class="go" />
         </div>
-        <h3>{{ cs.class_name }}</h3>
-        <span class="badge brand">{{ cs.subject_name }}</span>
+        <div class="tags">
+          <span class="badge brand">{{ cs.subject_name }}</span>
+          <span class="badge neutral">{{ cs.period_mode === 'double' ? '連續兩節' : '單課' }}</span>
+        </div>
         <div class="muted" v-if="cs.homeroom_teacher" style="margin-top: 10px">導師:{{ cs.homeroom_teacher }}</div>
       </router-link>
     </div>
@@ -48,22 +58,17 @@ onMounted(async () => {
 <style scoped>
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 14px; }
 .class-card { text-decoration: none; color: inherit; }
-.class-card h3 { margin: 14px 0 8px; font-size: 18px; }
+.class-card h3 { margin: 0; font-size: 22px; letter-spacing: .01em; }
 .class-head { display: flex; justify-content: space-between; align-items: center; }
-.class-mark {
-  display: inline-grid;
-  place-items: center;
-  min-width: 44px;
-  height: 44px;
-  padding: 0 8px;
-  border-radius: 12px;
-  background: var(--primary-bg);
-  color: var(--primary);
-  font-weight: 700;
-}
+.tags { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px; }
+.settings-link { display: flex; align-items: center; gap: 14px; text-decoration: none; color: inherit; padding: 14px 18px; }
+.settings-icon { display: grid; place-items: center; width: 40px; height: 40px; border-radius: 10px; background: var(--primary-bg); color: var(--primary); flex-shrink: 0; }
+.settings-text { display: flex; flex-direction: column; gap: 2px; flex: 1; font-size: 13.5px; }
+.settings-text b { font-size: 15px; color: var(--text); }
+.settings-link:hover .go { color: var(--primary); transform: translateX(3px); }
 .go { color: var(--text-faint); transition: transform .2s var(--ease), color .2s var(--ease); }
 .class-card:hover .go { color: var(--primary); transform: translateX(3px); }
 .empty { display: flex; gap: 10px; align-items: center; color: var(--text-dim); }
-.skeleton { height: 150px; background: linear-gradient(90deg, #fff, #eef3f2, #fff); background-size: 200% 100%; animation: shimmer 1.2s infinite linear; }
+.skeleton { height: 110px; background: linear-gradient(90deg, #fff, #eef3f2, #fff); background-size: 200% 100%; animation: shimmer 1.2s infinite linear; }
 @keyframes shimmer { to { background-position: -200% 0; } }
 </style>

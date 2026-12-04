@@ -12,6 +12,7 @@ if (fs.existsSync(envPath)) {
 
 const express = require('express');
 const cookieParser = require('cookie-parser');
+const compression = require('compression');
 const db = require('./db');
 
 const authRoutes = require('./routes/auth');
@@ -19,6 +20,8 @@ const adminRoutes = require('./routes/admin');
 const teacherRoutes = require('./routes/teacher');
 
 const app = express();
+// gzip 壓縮回應(JS / CSS / JSON),手機網絡下載快好多
+app.use(compression());
 app.use(express.json());
 app.use(cookieParser());
 
@@ -28,7 +31,15 @@ app.use('/api/teacher', teacherRoutes);
 
 // 正式環境:直接 serve 前端 build 出嚟嘅靜態檔案
 const clientDist = path.join(__dirname, '..', '..', 'client', 'dist');
-app.use(express.static(clientDist));
+// assets/ 入面嘅檔名有 hash,內容一改檔名就變,可以畀瀏覽器長期快取;index.html 就每次都要重新攞
+app.use(
+  express.static(clientDist, {
+    setHeaders(res, filePath) {
+      if (filePath.includes(`${path.sep}assets${path.sep}`)) res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      else res.setHeader('Cache-Control', 'no-cache');
+    },
+  })
+);
 app.get(/^(?!\/api).*/, (req, res) => {
   res.sendFile(path.join(clientDist, 'index.html'), (err) => {
     if (err) res.status(404).send('前端未 build,開發時請用 client 嘅 vite dev server');

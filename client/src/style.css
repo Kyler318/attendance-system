@@ -302,3 +302,6 @@ a.card:hover { box-shadow: var(--shadow-md); border-color: var(--primary-border)
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition-duration: 0ms !important; animation-duration: 0ms !important; }
 }
+
+/* V-Calendar:放假日子灰色刪除線(日曆彈出層唔受 scoped style 影響,所以放喺全域) */
+.cal-holiday { color: #94a3b8 !important; text-decoration: line-through; }

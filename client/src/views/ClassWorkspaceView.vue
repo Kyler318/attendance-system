@@ -7,6 +7,9 @@ import ScorePicker from '../components/ScorePicker.vue';
 import AttendanceStatusPicker from '../components/AttendanceStatusPicker.vue';
 import AppIcon from '../components/AppIcon.vue';
 import RecordsViewer from '../components/RecordsViewer.vue';
+import { DatePicker } from 'v-calendar';
+import 'v-calendar/style.css';
+import { localDateStr, fullDateWeek } from '../utils/date';
 
 const route = useRoute();
 const csId = computed(() => route.params.id);
@@ -24,7 +27,41 @@ const tabs = [
 ];
 
 function todayStr() {
-  return new Date().toISOString().slice(0, 10);
+  return localDateStr();
+}
+
+// ---- 日曆:已點名嘅日子加綠點;放假嘅日子灰色字 ----
+const calRecorded = ref([]);
+const calHolidays = ref([]);
+async function loadCalendar() {
+  try {
+    const { data } = await http.get(`/teacher/class-subjects/${csId.value}/calendar`);
+    calRecorded.value = data.recorded;
+    calHolidays.value = data.holidays;
+  } catch {
+    /* 日曆標記失敗唔影響點名 */
+  }
+}
+const toDate = (str) => {
+  const [y, m, d] = str.split('-').map(Number);
+  return new Date(y, m - 1, d);
+};
+const calAttributes = computed(() => [
+  { key: 'recorded', dot: 'green', dates: calRecorded.value.map(toDate), popover: { label: '已點名', visibility: 'hover' } },
+  { key: 'holiday', content: { class: 'cal-holiday' }, dates: calHolidays.value.map(toDate), popover: { label: '放假', visibility: 'hover' } },
+  // dates 係空陣列嘅 attribute 會令 V-Calendar 報錯,先過濾走
+].filter((a) => a.dates.length));
+const isHoliday = computed(() => calHolidays.value.includes(dailyDate.value));
+const dateModel = computed({
+  get: () => toDate(dailyDate.value),
+  set: (v) => {
+    if (v) dailyDate.value = localDateStr(v);
+  },
+});
+function shiftDay(n) {
+  const d = toDate(dailyDate.value);
+  d.setDate(d.getDate() + n);
+  dailyDate.value = localDateStr(d);
 }
 
 // ---- 今日課堂記錄 (出席 / 表現分 / 堂課分 合併一齊填,一次過儲存) ----
@@ -143,7 +180,8 @@ async function loadDaily() {
       http.get(`/teacher/class-subjects/${csId.value}/performance_scores`, { params: { date: dailyDate.value } }),
       http.get(`/teacher/class-subjects/${csId.value}/lesson_scores`, { params: { date: dailyDate.value } }),
     ]);
-    const loadedMode = attRes.data.periodMode || 'single';
+    // 已經點過名就用返嗰次嘅堂數;未點過就用科目固定嘅堂數(喺「放假及堂數設定」改)
+    const loadedMode = attRes.data.exists ? attRes.data.periodMode || 'single' : info.value?.period_mode || 'single';
     // 由載入改 periodMode 唔應該觸發下面「改堂數就清空出席」嗰個 watcher(佢係非同步行,
     // 會喺填好記錄之後先清,將啱啱載入嘅出席狀態洗走)
     if (periodMode.value !== loadedMode) skipPeriodClear = true;
@@ -402,6 +440,7 @@ async function saveDaily() {
     await Promise.all(tasks);
     dailyMsg.value = `已儲存:${saved.join('、')}`;
     markClean();
+    loadCalendar();
   } catch (e) {
     dailyErr.value = e.response?.data?.error || '儲存失敗,請重試';
   } finally {
@@ -427,6 +466,7 @@ async function deleteDaily() {
     blankLessonIds.clear();
     dailyMsg.value = `已刪除 ${dailyDate.value} 呢日嘅記錄`;
     markClean();
+    loadCalendar();
   } catch (e) {
     dailyErr.value = e.response?.data?.error || '刪除失敗,請重試';
   } finally {
@@ -552,14 +592,15 @@ async function doExport() {
 
 onMounted(async () => {
   // class_type(普中/職中)會影響單節出席「遲到」嘅分數,要先攞返班級資訊先可以攞啱嘅 meta
+  // 班級資訊已經包埋 meta(出席狀態選項),同花名冊、日曆標記一齊並行攞,唔使逐個等
+  loadCalendar();
   const [infoRes, rosterRes] = await Promise.all([
     http.get(`/teacher/class-subjects/${csId.value}`),
     http.get(`/teacher/class-subjects/${csId.value}/roster`),
   ]);
   info.value = infoRes.data;
   roster.value = rosterRes.data;
-  const metaRes = await http.get('/teacher/meta', { params: { classType: info.value?.class_type } });
-  meta.value = metaRes.data;
+  meta.value = infoRes.data.meta || (await http.get('/teacher/meta', { params: { classType: info.value?.class_type } })).data;
   await loadDaily();
 });
 </script>
@@ -598,7 +639,19 @@ onMounted(async () => {
       <section class="card controls">
         <div class="control">
           <span class="control-label"><AppIcon name="calendar" size="sm" />日期</span>
-          <input type="date" v-model="dailyDate" aria-label="日期" />
+          <div class="date-nav">
+            <button class="ghost sm icon-btn" aria-label="前一日" @click="shiftDay(-1)"><AppIcon name="chevronLeft" size="sm" /></button>
+            <DatePicker v-model="dateModel" :attributes="calAttributes" locale="zh-TW" :first-day-of-week="1" color="teal" :popover="{ placement: 'bottom-start' }">
+              <template #default="{ togglePopover }">
+                <button class="date-btn" :class="{ holiday: isHoliday }" aria-label="揀日期" @click="togglePopover">
+                  <span class="num">{{ fullDateWeek(dailyDate) }}</span>
+                  <i v-if="calRecorded.includes(dailyDate)" class="done-dot" title="已點名" />
+                </button>
+              </template>
+            </DatePicker>
+            <button class="ghost sm icon-btn" aria-label="後一日" @click="shiftDay(1)"><AppIcon name="chevronRight" size="sm" /></button>
+            <button v-if="dailyDate !== todayStr()" class="ghost sm" @click="dailyDate = todayStr()">今日</button>
+          </div>
         </div>
         <div class="control">
           <span class="control-label">課程</span>
@@ -613,9 +666,9 @@ onMounted(async () => {
         </div>
         <div class="control">
           <span class="control-label">堂數</span>
-          <div class="segmented" role="radiogroup" aria-label="堂數">
-            <button :class="{ active: periodMode === 'single' }" :aria-checked="periodMode === 'single'" role="radio" :disabled="nightNotNeeded" @click="periodMode = 'single'">單課</button>
-            <button :class="{ active: periodMode === 'double' }" :aria-checked="periodMode === 'double'" role="radio" :disabled="nightNotNeeded" @click="periodMode = 'double'">連續兩節</button>
+          <div class="period-fixed">
+            <span class="badge brand">{{ periodMode === 'double' ? '連續兩節' : '單課' }}</span>
+            <router-link :to="{ name: 'teacher-schedule' }" class="period-link" title="喺「放假及堂數設定」改呢科嘅固定堂數">更改</router-link>
           </div>
         </div>
         <div class="spacer" />
@@ -637,6 +690,10 @@ onMounted(async () => {
             ? `日間已點到名嘅 ${roster.length - dailyRoster.length} 位學生唔使再點,下面淨係列出日間未點到嘅 ${dailyRoster.length} 位。`
             : '呢日日間未點名,所以列出全班學生。'
         }}</span>
+      </div>
+
+      <div v-if="isHoliday" class="info-box holiday-box">
+        <AppIcon name="calendar" size="sm" />呢日已設為放假,唔使點名。如果其實有上堂,照樣點名儲存就得。
       </div>
 
       <!-- 統計 -->
@@ -853,11 +910,21 @@ onMounted(async () => {
 .meta-row { gap: 8px; }
 
 /* ---------- 設定列 ---------- */
-.controls { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 18px; padding: 16px 18px; }
+.controls { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 18px; padding: 16px 18px; position: relative; z-index: 15; }
 .control { display: flex; flex-direction: column; gap: 6px; }
 .control-label { display: inline-flex; align-items: center; gap: 5px; font-size: 12.5px; font-weight: 600; color: var(--text-dim); }
 .control .segmented { padding: 3px; }
 .control .segmented button { gap: 5px; }
+.date-nav { display: flex; align-items: center; gap: 4px; }
+.icon-btn { min-width: 34px; padding: 0 6px; }
+.date-btn { display: inline-flex; align-items: center; gap: 8px; min-height: 38px; padding: 6px 14px; font-weight: 600; background: #fff; border-color: var(--border-strong); }
+.date-btn:hover { border-color: var(--primary); color: var(--primary); }
+.date-btn.holiday { color: var(--text-faint); text-decoration: line-through; }
+.period-fixed { display: flex; align-items: center; gap: 8px; min-height: 38px; }
+.period-fixed .badge { font-size: 13px; padding: 4px 12px; }
+.period-link { font-size: 13px; color: var(--text-dim); }
+.period-link:hover { color: var(--primary); }
+.holiday-box { display: flex; align-items: center; gap: 8px; }
 .done-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--success); display: inline-block; margin-left: 2px; }
 
 /* ---------- 統計 ---------- */

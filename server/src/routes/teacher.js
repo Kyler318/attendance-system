@@ -19,7 +19,7 @@ router.get(
   h(async (req, res) => {
     const rows = await db
       .prepare(
-        `SELECT cs.id, cs.homeroom_teacher, c.name AS class_name, s.name AS subject_name
+        `SELECT cs.id, cs.homeroom_teacher, cs.period_mode, c.name AS class_name, s.name AS subject_name
        FROM class_subjects cs
        JOIN classes c ON c.id = cs.class_id
        JOIN subjects s ON s.id = cs.subject_id
@@ -37,27 +37,107 @@ router.get(
   h(async (req, res) => {
     const row = await db
       .prepare(
-        `SELECT cs.id, cs.homeroom_teacher, c.name AS class_name, c.class_type AS class_type, s.name AS subject_name
+        `SELECT cs.id, cs.homeroom_teacher, cs.period_mode, c.name AS class_name, c.class_type AS class_type, s.name AS subject_name
        FROM class_subjects cs
        JOIN classes c ON c.id = cs.class_id
        JOIN subjects s ON s.id = cs.subject_id
        WHERE cs.id = ?`
       )
       .get(req.classSubject.id);
-    res.json(row);
+    // 連 meta 一齊回傳,前端唔使等班級資訊返嚟先再請求一次
+    res.json({ ...row, meta: metaFor(row.class_type) });
   })
 );
 
 // classType(普中 general / 職中 vocational)會影響單節出席「遲到」嘅分數,由前端帶落嚟
 // (前端會先攞 class-subject 資訊知道個 class_type,先至再攞呢個 meta)
-router.get('/meta', (req, res) => {
-  const classType = req.query.classType;
-  res.json({
+function metaFor(classType) {
+  return {
     presetScores: PRESET_SCORES,
     singleStatusOptions: statusOptions('single', classType),
     doubleStatusOptions: statusOptions('double', classType),
-  });
+  };
+}
+router.get('/meta', (req, res) => {
+  res.json(metaFor(req.query.classType));
 });
+
+// 科目固定堂數(單課 / 連續兩節)
+router.put(
+  '/class-subjects/:id/period-mode',
+  requireClassSubjectAccess,
+  h(async (req, res) => {
+    const { periodMode } = req.body || {};
+    if (!['single', 'double'].includes(periodMode)) return res.status(400).json({ error: '無效嘅堂數' });
+    await db.prepare('UPDATE class_subjects SET period_mode = ? WHERE id = ?').run(periodMode, req.classSubject.id);
+    res.json({ ok: true });
+  })
+);
+
+// 日曆用:邊啲日子已經有記錄(出席 / 表現分 / 堂課分任何一樣),邊啲日子放假
+router.get(
+  '/class-subjects/:id/calendar',
+  requireClassSubjectAccess,
+  h(async (req, res) => {
+    const id = req.classSubject.id;
+    const [recorded, holidays] = await Promise.all([
+      db
+        .prepare(
+          `SELECT date FROM lesson_sessions WHERE class_subject_id = ?
+           UNION SELECT date FROM performance_scores WHERE class_subject_id = ?
+           UNION SELECT date FROM lesson_scores WHERE class_subject_id = ?`
+        )
+        .all(id, id, id),
+      db.prepare('SELECT date FROM holidays WHERE class_subject_id = ?').all(id),
+    ]);
+    res.json({ recorded: recorded.map((r) => r.date), holidays: holidays.map((r) => r.date) });
+  })
+);
+
+// ---- 放假日子(老師可以一次過揀多日 + 多個班級科目)----
+router.get(
+  '/holidays',
+  h(async (req, res) => {
+    const rows = await db
+      .prepare(
+        `SELECT hd.class_subject_id, hd.date FROM holidays hd
+         JOIN class_subjects cs ON cs.id = hd.class_subject_id
+         WHERE cs.teacher_id = ? ORDER BY hd.date`
+      )
+      .all(req.user.id);
+    res.json(rows);
+  })
+);
+
+router.post(
+  '/holidays',
+  h(async (req, res) => {
+    const { classSubjectIds, dates, action } = req.body || {};
+    const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+    if (
+      !Array.isArray(classSubjectIds) || !classSubjectIds.length ||
+      !Array.isArray(dates) || !dates.length || !dates.every((d) => DATE_RE.test(d)) ||
+      !['add', 'remove'].includes(action)
+    ) {
+      return res.status(400).json({ error: '請揀日子同科目' });
+    }
+    const ids = [...new Set(classSubjectIds.map(Number))];
+    const owned = await db
+      .prepare('SELECT id FROM class_subjects WHERE teacher_id = ? AND id = ANY(?::int[])')
+      .all(req.user.id, ids);
+    if (owned.length !== ids.length) return res.status(403).json({ error: '你冇其中某啲班級科目嘅權限' });
+    const uniqDates = [...new Set(dates)];
+    if (action === 'add') {
+      const rows = ids.flatMap((id) => uniqDates.map((d) => [id, d, req.user.id]));
+      await db.insertMany('INSERT INTO holidays (class_subject_id, date, created_by)', rows, 'ON CONFLICT (class_subject_id, date) DO NOTHING');
+    } else {
+      await db
+        .prepare('DELETE FROM holidays WHERE class_subject_id = ANY(?::int[]) AND date = ANY(?::text[])')
+        .run(ids, uniqDates);
+    }
+    res.json({ ok: true });
+  })
+);
 
 router.get(
   '/class-subjects/:id/roster',
@@ -156,8 +236,10 @@ router.post(
           .run(req.classSubject.id, date, periodMode, sessionType, req.user.id);
         session = { id: info.lastInsertRowid };
       }
-      const insert = db.prepare('INSERT INTO attendance_records (session_id, student_id, status, score) VALUES (?,?,?,?)');
-      for (const r of scored) await insert.run(session.id, r.studentId, r.status, r.score);
+      await db.insertMany(
+        'INSERT INTO attendance_records (session_id, student_id, status, score)',
+        scored.map((r) => [session.id, r.studentId, r.status, r.score])
+      );
     });
     try {
       await tx();
@@ -198,18 +280,22 @@ function makeScoreEndpoints(table, { allowBlank = false } = {}) {
           return res.status(400).json({ error: '分數必須係 0-100 之間嘅數字' });
         }
       }
-      const upsert = db.prepare(
-        `INSERT INTO ${table} (class_subject_id, student_id, date, score, updated_by, updated_at)
-       VALUES (?,?,?,?,?,now()::text)
-       ON CONFLICT(class_subject_id, student_id, date)
-       DO UPDATE SET score = excluded.score, updated_by = excluded.updated_by, updated_at = now()::text`
-      );
-      const remove = db.prepare(`DELETE FROM ${table} WHERE class_subject_id = ? AND student_id = ? AND date = ?`);
+      // 同一個學生只取最後一個值;要刪嘅一句 DELETE、要寫嘅一句 INSERT 搞掂(唔再逐個學生一個 round trip)
+      const byStudent = new Map(records.map((r) => [Number(r.studentId), r.score]));
+      const removeIds = [...byStudent].filter(([, v]) => v === null).map(([id]) => id);
+      const upserts = [...byStudent].filter(([, v]) => v !== null).map(([id, v]) => [req.classSubject.id, id, date, v, req.user.id]);
       const tx = db.transaction(async () => {
-        for (const r of records) {
-          if (r.score === null) await remove.run(req.classSubject.id, r.studentId, date);
-          else await upsert.run(req.classSubject.id, r.studentId, date, r.score, req.user.id);
+        if (removeIds.length) {
+          await db
+            .prepare(`DELETE FROM ${table} WHERE class_subject_id = ? AND date = ? AND student_id = ANY(?::int[])`)
+            .run(req.classSubject.id, date, removeIds);
         }
+        await db.insertMany(
+          `INSERT INTO ${table} (class_subject_id, student_id, date, score, updated_by)`,
+          upserts,
+          `ON CONFLICT(class_subject_id, student_id, date)
+           DO UPDATE SET score = excluded.score, updated_by = excluded.updated_by, updated_at = now()::text`
+        );
       });
       await tx();
       res.json({ ok: true });
@@ -392,16 +478,18 @@ router.post(
       }
     }
     // r.score = 原始分數;r.corrected = 有冇改正。最終分數 = 原始分 + 10(最多 100)
-    const upsert = db.prepare(
-      `INSERT INTO test_scores (test_id, student_id, score, base_score, corrected) VALUES (?,?,?,?,?)
-     ON CONFLICT(test_id, student_id) DO UPDATE SET score = excluded.score, base_score = excluded.base_score, corrected = excluded.corrected`
-    );
+    const byStudent = new Map(records.map((r) => [Number(r.studentId), r]));
+    const rows = [...byStudent.values()].map((r) => {
+      const corrected = r.corrected === true;
+      const finalScore = corrected ? Math.min(100, r.score + TEST_CORRECTION_BONUS) : r.score;
+      return [test.id, Number(r.studentId), finalScore, r.score, corrected];
+    });
     const tx = db.transaction(async () => {
-      for (const r of records) {
-        const corrected = r.corrected === true;
-        const finalScore = corrected ? Math.min(100, r.score + TEST_CORRECTION_BONUS) : r.score;
-        await upsert.run(test.id, r.studentId, finalScore, r.score, corrected);
-      }
+      await db.insertMany(
+        'INSERT INTO test_scores (test_id, student_id, score, base_score, corrected)',
+        rows,
+        'ON CONFLICT(test_id, student_id) DO UPDATE SET score = excluded.score, base_score = excluded.base_score, corrected = excluded.corrected'
+      );
     });
     await tx();
     res.json({ ok: true });

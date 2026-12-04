@@ -24,11 +24,14 @@ async function handleLogout() {
         <span class="brand-mark"><AppIcon name="clipboard" /></span>
         <span>課堂點名系統</span>
       </router-link>
-      <router-link v-if="auth.isTeacher" :to="{ name: 'teacher-dashboard' }" class="nav-link">
-        <AppIcon name="book" size="sm" />我嘅班級
+      <router-link v-if="auth.isTeacher" :to="{ name: 'teacher-dashboard' }" class="nav-link" title="我嘅班級" aria-label="我嘅班級">
+        <AppIcon name="book" size="sm" /><span class="nav-text">我嘅班級</span>
       </router-link>
-      <router-link v-if="auth.isAdmin" :to="{ name: 'admin-dashboard' }" class="nav-link">
-        <AppIcon name="shield" size="sm" />管理後台
+      <router-link v-if="auth.isTeacher" :to="{ name: 'teacher-schedule' }" class="nav-link" title="放假及堂數" aria-label="放假及堂數">
+        <AppIcon name="calendar" size="sm" /><span class="nav-text">放假及堂數</span>
+      </router-link>
+      <router-link v-if="auth.isAdmin" :to="{ name: 'admin-dashboard' }" class="nav-link" title="管理後台" aria-label="管理後台">
+        <AppIcon name="shield" size="sm" /><span class="nav-text">管理後台</span>
       </router-link>
     </nav>
     <div class="row user">
@@ -83,7 +86,7 @@ async function handleLogout() {
   transition: background-color .18s var(--ease), color .18s var(--ease);
 }
 .nav-link:hover { background: var(--primary-bg); color: var(--primary); }
-.nav-link.router-link-active { background: var(--primary-bg); color: var(--primary); font-weight: 600; }
+.nav-link.router-link-exact-active { background: var(--primary-bg); color: var(--primary); font-weight: 600; }
 .user { gap: 8px; }
 .avatar {
   display: inline-grid;
@@ -101,5 +104,7 @@ async function handleLogout() {
 @media (max-width: 640px) {
   .hide-sm, .user-name, .brand span:last-child { display: none; }
   .brand { margin-right: 4px; }
+  .nav-text { display: none; }
+  .nav-link { padding-left: 10px; padding-right: 10px; }
 }
 </style>

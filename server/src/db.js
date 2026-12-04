@@ -192,6 +192,14 @@ CREATE TABLE IF NOT EXISTS tests (
   created_at TEXT NOT NULL DEFAULT (now()::text)
 );
 
+CREATE TABLE IF NOT EXISTS holidays (
+  id SERIAL PRIMARY KEY,
+  class_subject_id INTEGER NOT NULL REFERENCES class_subjects(id) ON DELETE CASCADE,
+  date TEXT NOT NULL,
+  created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  UNIQUE(class_subject_id, date)
+);
+
 CREATE TABLE IF NOT EXISTS test_scores (
   id SERIAL PRIMARY KEY,
   test_id INTEGER NOT NULL REFERENCES tests(id) ON DELETE CASCADE,
@@ -228,6 +236,10 @@ function init() {
       await pool.query('ALTER TABLE draw_records ADD COLUMN IF NOT EXISTS bonus INTEGER NOT NULL DEFAULT 0');
       // Migration:大測改正加分。score 仍然係最終分數(匯出 / 查看記錄照用),
       // base_score = 原始分數,corrected = 學生有冇改正(有就 +10,最多 100)
+      // Migration:每個班級科目固定單課 / 連續兩節,點名時唔使每次揀
+      await pool.query(
+        "ALTER TABLE class_subjects ADD COLUMN IF NOT EXISTS period_mode TEXT NOT NULL DEFAULT 'single' CHECK(period_mode IN ('single','double'))"
+      );
       await pool.query('ALTER TABLE test_scores ADD COLUMN IF NOT EXISTS base_score REAL');
       await pool.query('ALTER TABLE test_scores ADD COLUMN IF NOT EXISTS corrected BOOLEAN NOT NULL DEFAULT false');
       await pool.query(
@@ -249,4 +261,14 @@ function init() {
   return initPromise;
 }
 
-module.exports = { prepare, transaction, exec, init, pool };
+// 一次過寫入多行:將 rows(每行一個參數陣列)砌成一句 INSERT ... VALUES (?,?),(?,?) ...,
+// 慳返逐行一個 round trip(資料庫喺 Render 遠端,30 個學生逐行寫好慢)
+async function insertMany(sqlHead, rows, sqlTail = '') {
+  if (!rows.length) return;
+  const width = rows[0].length;
+  const group = `(${new Array(width).fill('?').join(',')})`;
+  const sql = `${sqlHead} VALUES ${rows.map(() => group).join(',')} ${sqlTail}`;
+  await prepare(sql).run(...rows.flat());
+}
+
+module.exports = { prepare, transaction, exec, init, pool, insertMany };

@@ -5,6 +5,7 @@ const routes = [
   { path: '/login', name: 'login', component: () => import('../views/LoginView.vue'), meta: { public: true } },
   { path: '/', name: 'home', component: () => import('../views/HomeRedirect.vue') },
   { path: '/teacher', name: 'teacher-dashboard', component: () => import('../views/TeacherDashboard.vue'), meta: { role: 'teacher' } },
+  { path: '/teacher/schedule', name: 'teacher-schedule', component: () => import('../views/ScheduleSettingsView.vue'), meta: { role: 'teacher' } },
   { path: '/class/:id', name: 'class-workspace', component: () => import('../views/ClassWorkspaceView.vue') },
   { path: '/class/:id/draw', name: 'class-draw', component: () => import('../views/DrawWheelView.vue') },
   { path: '/admin', name: 'admin-dashboard', component: () => import('../views/AdminDashboard.vue'), meta: { role: 'admin' } },

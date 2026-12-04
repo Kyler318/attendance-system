@@ -67,12 +67,18 @@ async function gatherClassExportData(classSubject) {
   };
 
   const testsRaw = await db.prepare('SELECT * FROM tests WHERE class_subject_id = ? ORDER BY date, id').all(classSubject.id);
-  const tests = [];
-  for (const t of testsRaw) {
-    const scoreRows = await db.prepare('SELECT student_id, score FROM test_scores WHERE test_id = ?').all(t.id);
-    const scores = new Map(scoreRows.map((r) => [r.student_id, r.score]));
-    tests.push({ id: t.id, name: t.name, date: t.date, scores });
-  }
+  // 所有大測分數一句攞晒,唔再逐個測驗查一次
+  const allScores = testsRaw.length
+    ? await db
+        .prepare('SELECT ts.test_id, ts.student_id, ts.score FROM test_scores ts JOIN tests t ON t.id = ts.test_id WHERE t.class_subject_id = ?')
+        .all(classSubject.id)
+    : [];
+  const tests = testsRaw.map((t) => ({
+    id: t.id,
+    name: t.name,
+    date: t.date,
+    scores: new Map(allScores.filter((r) => r.test_id === t.id).map((r) => [r.student_id, r.score])),
+  }));
 
   return {
     className: cls?.name || '',
