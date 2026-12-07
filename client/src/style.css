@@ -321,3 +321,8 @@ a.card:hover { box-shadow: var(--shadow-md); border-color: var(--primary-border)
 .cal-legend .lg.recorded { background: #c9eed6; border-color: #c9eed6; }
 .cal-legend .lg.holiday { background: #e5e9ef; border-color: #e5e9ef; }
 .cal-legend .lg.none { background: #fff; }
+
+/* 數字格唔顯示上下箭咀,避免唔覺意撳到改咗分數 */
+input[type='number']::-webkit-outer-spin-button,
+input[type='number']::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+input[type='number'] { -moz-appearance: textfield; appearance: textfield; }
