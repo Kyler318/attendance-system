@@ -469,6 +469,25 @@ router.post(
   })
 );
 
+// 修改測驗(名稱 / 日期 / 大測小測),分數保留不變
+router.put(
+  '/tests/:testId',
+  h(async (req, res) => {
+    const test = await db.prepare('SELECT * FROM tests WHERE id = ?').get(req.params.testId);
+    if (!test) return res.status(404).json({ error: '搵唔到測驗' });
+    const cs = await db.prepare('SELECT * FROM class_subjects WHERE id = ?').get(test.class_subject_id);
+    if (cs.teacher_id !== req.user.id) return res.status(403).json({ error: '權限不足' });
+    const body = req.body || {};
+    const name = body.name !== undefined ? String(body.name).trim() : test.name;
+    const date = body.date !== undefined ? String(body.date) : test.date;
+    const kind = body.kind === undefined ? test.kind : body.kind === 'quiz' ? 'quiz' : 'major';
+    if (!name) return res.status(400).json({ error: '請輸入測驗名稱' });
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return res.status(400).json({ error: '日期格式唔啱' });
+    await db.prepare('UPDATE tests SET name = ?, date = ?, kind = ? WHERE id = ?').run(name, date, kind, test.id);
+    res.json({ ok: true });
+  })
+);
+
 router.get(
   '/tests/:testId/scores',
   h(async (req, res) => {
@@ -476,7 +495,7 @@ router.get(
     if (!test) return res.status(404).json({ error: '搵唔到測驗' });
     const cs = await db.prepare('SELECT * FROM class_subjects WHERE id = ?').get(test.class_subject_id);
     if (cs.teacher_id !== req.user.id) return res.status(403).json({ error: '權限不足' });
-    const rows = await db.prepare('SELECT student_id, score, base_score, corrected FROM test_scores WHERE test_id = ?').all(test.id);
+    const rows = await db.prepare('SELECT student_id, score, base_score, corrected, untested FROM test_scores WHERE test_id = ?').all(test.id);
     res.json({ records: rows });
   })
 );
@@ -491,6 +510,7 @@ router.post(
     const { records } = req.body || {};
     if (!Array.isArray(records)) return res.status(400).json({ error: '參數不完整' });
     for (const r of records) {
+      if (r.untested === true) continue;
       if (typeof r.score !== 'number' || r.score < 0 || r.score > 100) {
         return res.status(400).json({ error: '分數必須係 0-100 之間嘅數字' });
       }
@@ -498,15 +518,17 @@ router.post(
     // r.score = 原始分數;r.corrected = 有冇改正。最終分數 = 原始分 + 10(最多 100)
     const byStudent = new Map(records.map((r) => [Number(r.studentId), r]));
     const rows = [...byStudent.values()].map((r) => {
+      // 未測驗:冇分數,唔計入平均
+      if (r.untested === true) return [test.id, Number(r.studentId), null, null, false, true];
       const corrected = r.corrected === true;
       const finalScore = corrected ? Math.min(100, r.score + TEST_CORRECTION_BONUS) : r.score;
-      return [test.id, Number(r.studentId), finalScore, r.score, corrected];
+      return [test.id, Number(r.studentId), finalScore, r.score, corrected, false];
     });
     const tx = db.transaction(async () => {
       await db.insertMany(
-        'INSERT INTO test_scores (test_id, student_id, score, base_score, corrected)',
+        'INSERT INTO test_scores (test_id, student_id, score, base_score, corrected, untested)',
         rows,
-        'ON CONFLICT(test_id, student_id) DO UPDATE SET score = excluded.score, base_score = excluded.base_score, corrected = excluded.corrected'
+        'ON CONFLICT(test_id, student_id) DO UPDATE SET score = excluded.score, base_score = excluded.base_score, corrected = excluded.corrected, untested = excluded.untested'
       );
     });
     await tx();

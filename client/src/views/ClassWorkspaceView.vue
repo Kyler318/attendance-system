@@ -498,7 +498,21 @@ const testScores = reactive({});
 // 大測改正:派卷後學生改正,原始分 +10(最多 100)
 const CORRECTION_BONUS = 10;
 const testCorrected = reactive({});
+// 未測驗:暫時冇分,唔計入平均
+const testUntested = reactive({});
+function markUntested(id) {
+  testUntested[id] = true;
+  delete testScores[id];
+  testCorrected[id] = false;
+}
+function onTestScorePick(id, v) {
+  if (v !== null && v !== undefined && v !== '') delete testUntested[id];
+}
+function setRestUntested() {
+  for (const s of roster.value) if (!hasTestScore(s.id)) markUntested(s.id);
+}
 function hasTestScore(id) {
+  if (testUntested[id]) return false;
   return testScores[id] !== undefined && testScores[id] !== null && testScores[id] !== '';
 }
 function testFinal(id) {
@@ -519,6 +533,8 @@ const testStats = computed(() => {
   const avgOf = (arr) => (arr.length ? Math.round((arr.reduce((a, b) => a + b, 0) / arr.length) * 10) / 10 : null);
   return {
     filled: ids.length,
+    untested: roster.value.filter((s) => testUntested[s.id]).length,
+    empty: roster.value.filter((s) => !testUntested[s.id] && !hasTestScore(s.id)).length,
     corrected: ids.filter((id) => testCorrected[id]).length,
     baseAvg: avgOf(ids.map((id) => Number(testScores[id]))),
     finalAvg: avgOf(ids.map((id) => testFinal(id))),
@@ -550,7 +566,42 @@ async function createTest() {
   await loadTests();
 }
 
+// 修改測驗(揀錯日期、名稱、大測/小測都可以改,分數唔受影響)
+const selectedTest = computed(() => tests.value.find((t) => t.id === selectedTestId.value) || null);
+const editingTest = ref(false);
+const editTestForm = reactive({ name: '', date: '', kind: 'major' });
+const editTestSaving = ref(false);
+function startEditTest() {
+  const t = selectedTest.value;
+  if (!t) return;
+  editTestForm.name = t.name;
+  editTestForm.date = t.date;
+  editTestForm.kind = t.kind === 'quiz' ? 'quiz' : 'major';
+  testErr.value = '';
+  testMsg.value = '';
+  editingTest.value = true;
+}
+async function saveEditTest() {
+  testErr.value = '';
+  if (!editTestForm.name.trim() || !editTestForm.date) {
+    testErr.value = '請輸入測驗名稱同日期';
+    return;
+  }
+  editTestSaving.value = true;
+  try {
+    await http.put(`/teacher/tests/${selectedTestId.value}`, { name: editTestForm.name.trim(), date: editTestForm.date, kind: editTestForm.kind });
+    editingTest.value = false;
+    testMsg.value = '測驗資料已更新';
+    await loadTests();
+  } catch (e) {
+    testErr.value = e.response?.data?.error || '更新失敗';
+  } finally {
+    editTestSaving.value = false;
+  }
+}
+
 async function selectTest(testId) {
+  editingTest.value = false;
   selectedTestId.value = testId;
   testMsg.value = '';
   testErr.value = '';
@@ -559,7 +610,12 @@ async function selectTest(testId) {
     const { data } = await http.get(`/teacher/tests/${testId}/scores`);
     clearMap(testScores);
     clearMap(testCorrected);
+    clearMap(testUntested);
     for (const r of data.records) {
+      if (r.untested) {
+        testUntested[r.student_id] = true;
+        continue;
+      }
       testScores[r.student_id] = r.base_score ?? r.score;
       testCorrected[r.student_id] = !!r.corrected;
     }
@@ -572,8 +628,12 @@ async function saveTestScores() {
   testErr.value = '';
   testMsg.value = '';
   const records = roster.value
-    .filter((s) => hasTestScore(s.id))
-    .map((s) => ({ studentId: s.id, score: Number(testScores[s.id]), corrected: !!testCorrected[s.id] }));
+    .filter((s) => hasTestScore(s.id) || testUntested[s.id])
+    .map((s) =>
+      testUntested[s.id]
+        ? { studentId: s.id, untested: true }
+        : { studentId: s.id, score: Number(testScores[s.id]), corrected: !!testCorrected[s.id] }
+    );
   testScoresSaving.value = true;
   try {
     await http.post(`/teacher/tests/${selectedTestId.value}/scores`, { records });
@@ -860,16 +920,38 @@ onMounted(async () => {
       </div>
 
       <template v-if="selectedTestId">
+        <div v-if="selectedTest" class="test-edit-bar">
+          <template v-if="!editingTest">
+            <span class="kind-tag" :class="selectedTest.kind === 'quiz' ? 'quiz' : 'major'">{{ selectedTest.kind === 'quiz' ? '小測' : '大測' }}</span>
+            <b>{{ selectedTest.name }}</b>
+            <span class="muted num">{{ fullDateWeek(selectedTest.date) }}</span>
+            <div class="spacer" />
+            <button class="sm" @click="startEditTest"><AppIcon name="settings" size="sm" />修改名稱 / 日期</button>
+          </template>
+          <template v-else>
+            <div class="segmented" role="radiogroup" aria-label="修改測驗類型">
+              <button role="radio" :aria-checked="editTestForm.kind === 'major'" :class="{ active: editTestForm.kind === 'major' }" @click="editTestForm.kind = 'major'">大測</button>
+              <button role="radio" :aria-checked="editTestForm.kind === 'quiz'" :class="{ active: editTestForm.kind === 'quiz' }" @click="editTestForm.kind = 'quiz'">小測</button>
+            </div>
+            <input v-model="editTestForm.name" aria-label="修改測驗名稱" />
+            <input type="date" v-model="editTestForm.date" aria-label="修改測驗日期" />
+            <button class="primary sm" :disabled="editTestSaving" @click="saveEditTest"><AppIcon name="save" size="sm" />{{ editTestSaving ? '儲存中...' : '儲存' }}</button>
+            <button class="sm ghost" :disabled="editTestSaving" @click="editingTest = false">取消</button>
+          </template>
+        </div>
         <div v-if="testMsg" class="success-box"><AppIcon name="checkCircle" size="sm" />{{ testMsg }}</div>
         <p v-if="testScoresLoading" class="muted">載入緊...</p>
         <div v-if="!testScoresLoading" class="toolbar correction-bar">
           <span class="muted">
-            已填 <b class="num">{{ testStats.filled }}</b> 人 · 已改正 <b class="num">{{ testStats.corrected }}</b> 人 ·
+            已填 <b class="num">{{ testStats.filled }}</b> 人 ·
+            <template v-if="testStats.untested">未測驗 <b class="num">{{ testStats.untested }}</b> 人(唔計平均)· </template>
+            已改正 <b class="num">{{ testStats.corrected }}</b> 人 ·
             原始平均 <b class="num">{{ testStats.baseAvg ?? '—' }}</b> · 最終平均 <b class="num">{{ testStats.finalAvg ?? '—' }}</b>
           </span>
           <div class="spacer" />
           <button class="sm" :disabled="testStats.filled === 0" @click="setAllCorrected(true)"><AppIcon name="plus" size="sm" />有分學生全部改正 +{{ CORRECTION_BONUS }}</button>
           <button class="sm ghost" :disabled="testStats.corrected === 0" @click="setAllCorrected(false)">清除改正</button>
+          <button class="sm ghost" :disabled="testStats.empty === 0" title="未填分嘅學生全部標為未測驗" @click="setRestUntested">未填分設為未測驗</button>
         </div>
         <div v-if="!testScoresLoading" class="table-wrap">
           <table>
@@ -878,7 +960,19 @@ onMounted(async () => {
               <tr v-for="s in roster" :key="s.id">
                 <td class="num seat">{{ s.seat_no }}</td>
                 <td class="name-cell">{{ s.name }}</td>
-                <td><ScorePicker v-model="testScores[s.id]" label="測驗分數" :presets="meta.presetScores" /></td>
+                <td>
+                  <ScorePicker
+                    v-model="testScores[s.id]"
+                    label="測驗分數"
+                    :presets="meta.presetScores"
+                    clearable
+                    clear-label="未測驗"
+                    clear-title="學生未測驗(例如缺考、補考),暫不計入平均分"
+                    :blank="!!testUntested[s.id]"
+                    @update:model-value="(v) => onTestScorePick(s.id, v)"
+                    @clear="markUntested(s.id)"
+                  />
+                </td>
                 <td>
                   <button
                     type="button"
@@ -886,14 +980,15 @@ onMounted(async () => {
                     :class="{ on: testCorrected[s.id] }"
                     :aria-pressed="!!testCorrected[s.id]"
                     :disabled="!hasTestScore(s.id)"
-                    :title="hasTestScore(s.id) ? '學生已改正,加 10 分(最多 100)' : '請先填原始分數'"
+                    :title="testUntested[s.id] ? '未測驗,唔可以改正' : hasTestScore(s.id) ? '學生已改正,加 10 分(最多 100)' : '請先填原始分數'"
                     @click="toggleCorrected(s.id)"
                   >
                     <AppIcon :name="testCorrected[s.id] ? 'check' : 'plus'" size="sm" />{{ testCorrected[s.id] ? '已改正' : '改正' }}
                   </button>
                 </td>
                 <td class="num final-score" :class="{ bumped: testCorrected[s.id] && hasTestScore(s.id) }">
-                  {{ testFinal(s.id) ?? '—' }}
+                  <span v-if="testUntested[s.id]" class="untested-tag">未測</span>
+                  <template v-else>{{ testFinal(s.id) ?? '—' }}</template>
                 </td>
               </tr>
             </tbody>
@@ -1041,6 +1136,10 @@ tbody tr.row-absent .att-score { color: var(--danger); }
 .correct-btn.on { background: var(--success-bg); border-color: var(--success-border); color: var(--success); font-weight: 600; }
 .final-score { font-weight: 700; font-size: 15px; min-width: 64px; }
 .final-score.bumped { color: var(--success); }
+.untested-tag { display: inline-block; padding: 1px 8px; border-radius: 999px; background: var(--surface-2); color: var(--text-dim); font-size: 12px; font-weight: 600; font-family: inherit; }
+.test-edit-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-2); }
+.test-edit-bar input { min-height: 34px; }
+.test-edit-bar .kind-tag { font-size: 12px; }
 .test-list { display: flex; flex-wrap: wrap; gap: 8px; }
 .test-chip { flex-direction: column; align-items: flex-start; gap: 0; min-height: 52px; padding: 6px 14px; }
 .test-name { font-weight: 600; display: inline-flex; align-items: center; gap: 6px; }

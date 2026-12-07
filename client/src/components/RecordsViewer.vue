@@ -154,6 +154,7 @@ const WEIGHTS = { att: 20, lesson: 25, perf: 20, test: 20, quiz: 15 };
 const WEIGHT_LABELS = { att: '出席', lesson: '堂課', perf: '表現', test: '大測', quiz: '小測' };
 const majorTests = computed(() => (data.value?.tests || []).filter((t) => (t.kind || 'major') === 'major'));
 const quizTests = computed(() => (data.value?.tests || []).filter((t) => t.kind === 'quiz'));
+const isUntested = (t, sid) => (t.untested || []).includes(sid);
 const scoreOf = (t, sid) => ((t.scores[sid] ?? null) === null ? null : Number(t.scores[sid]));
 // 某個學生某個項目未有任何分數,就唔計嗰項,其餘項目按比例攤分
 function usualScore(parts) {
@@ -394,7 +395,7 @@ const isEmpty = computed(() => data.value && data.value.dates.length === 0 && da
               <tr v-for="s in students" :key="s.id">
                 <td class="sticky c1 num">{{ s.seatNo }}</td>
                 <td class="sticky c2 left name-cell">{{ s.name }}</td>
-                <td v-for="t in data.tests" :key="t.id" class="cell num" :class="tone(t.scores[s.id] ?? null)">{{ t.scores[s.id] ?? '' }}</td>
+                <td v-for="t in data.tests" :key="t.id" class="cell num" :class="isUntested(t, s.id) ? 'untested' : tone(t.scores[s.id] ?? null)" :title="isUntested(t, s.id) ? '未測驗,唔計平均' : undefined">{{ isUntested(t, s.id) ? '未測' : t.scores[s.id] ?? '' }}</td>
                 <td class="avg-td num">{{ fmt(avg(data.tests.map((t) => (t.scores[s.id] ?? null) === null ? null : Number(t.scores[s.id])))) }}</td>
               </tr>
             </tbody>
@@ -549,4 +550,5 @@ tfoot .sticky { background: var(--surface-2); }
   .picker-actions button { flex: 1; }
   .stat-val { font-size: 19px; }
 }
+.cell.untested { color: var(--text-faint); background: var(--surface-2); font-size: 12px; font-family: inherit; }
 </style>

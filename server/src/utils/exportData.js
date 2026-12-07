@@ -70,7 +70,7 @@ async function gatherClassExportData(classSubject) {
   // 所有大測分數一句攞晒,唔再逐個測驗查一次
   const allScores = testsRaw.length
     ? await db
-        .prepare('SELECT ts.test_id, ts.student_id, ts.score FROM test_scores ts JOIN tests t ON t.id = ts.test_id WHERE t.class_subject_id = ?')
+        .prepare('SELECT ts.test_id, ts.student_id, ts.score, ts.untested FROM test_scores ts JOIN tests t ON t.id = ts.test_id WHERE t.class_subject_id = ?')
         .all(classSubject.id)
     : [];
   const tests = testsRaw.map((t) => ({
@@ -78,7 +78,8 @@ async function gatherClassExportData(classSubject) {
     name: t.name,
     date: t.date,
     kind: t.kind || 'major',
-    scores: new Map(allScores.filter((r) => r.test_id === t.id).map((r) => [r.student_id, r.score])),
+    scores: new Map(allScores.filter((r) => r.test_id === t.id && !r.untested && r.score != null).map((r) => [r.student_id, r.score])),
+    untested: allScores.filter((r) => r.test_id === t.id && r.untested).map((r) => r.student_id),
   }));
 
   return {
@@ -119,7 +120,7 @@ async function buildRecordsPayload(classSubject) {
     performance: mapToObj(data.performanceMap),
     lessonScore: mapToObj(data.lessonScoreMap),
     exempt: Object.fromEntries(Array.from(data.exemptMap, ([d, ids]) => [d, Array.from(ids)])),
-    tests: data.tests.map((t) => ({ id: t.id, name: t.name, date: t.date, kind: t.kind, scores: Object.fromEntries(t.scores.entries()) })),
+    tests: data.tests.map((t) => ({ id: t.id, name: t.name, date: t.date, kind: t.kind, scores: Object.fromEntries(t.scores.entries()), untested: t.untested })),
   };
 }
 

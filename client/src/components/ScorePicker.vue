@@ -9,6 +9,8 @@ const props = defineProps({
   // clearable:多一個「留空」掣;blank:目前係咪老師揀咗留空(用嚟高亮個掣)
   clearable: { type: Boolean, default: false },
   blank: { type: Boolean, default: false },
+  clearLabel: { type: String, default: '留空' },
+  clearTitle: { type: String, default: '留空,唔填任何分數' },
 });
 const emit = defineEmits(['update:modelValue', 'clear']);
 
@@ -49,10 +51,10 @@ function onCustomInput(e) {
         :disabled="disabled"
         :aria-pressed="blank"
         :class="{ active: blank }"
-        title="留空,唔填任何分數"
+        :title="clearTitle"
         @click="clear"
       >
-        留空
+        {{ clearLabel }}
       </button>
     </div>
     <input
