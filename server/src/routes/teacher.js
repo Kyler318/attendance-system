@@ -104,12 +104,13 @@ router.get(
 );
 
 // ---- 放假日子(老師可以一次過揀多日 + 多個班級科目)----
+const HOLIDAY_REASONS = ['activity', 'weather', 'school'];
 router.get(
   '/holidays',
   h(async (req, res) => {
     const rows = await db
       .prepare(
-        `SELECT hd.class_subject_id, hd.date FROM holidays hd
+        `SELECT hd.class_subject_id, hd.date, hd.reason FROM holidays hd
          JOIN class_subjects cs ON cs.id = hd.class_subject_id
          WHERE cs.teacher_id = ? ORDER BY hd.date`
       )
@@ -123,6 +124,7 @@ router.post(
   h(async (req, res) => {
     // 兩種寫法:pairs = [{ classSubjectId, date }](按上課日自動計好);或者 classSubjectIds × dates(自訂科目)
     const { classSubjectIds, dates, action } = req.body || {};
+    const reason = req.body?.reason;
     const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
     const pairs = Array.isArray(req.body?.pairs)
       ? req.body.pairs.map((p) => ({ id: Number(p.classSubjectId), date: p.date }))
@@ -132,6 +134,9 @@ router.post(
     if (!pairs.length || !pairs.every((p) => Number.isInteger(p.id) && DATE_RE.test(p.date)) || !['add', 'remove'].includes(action)) {
       return res.status(400).json({ error: '請揀日子同科目' });
     }
+    if (action === 'add' && !HOLIDAY_REASONS.includes(reason)) {
+      return res.status(400).json({ error: '請揀放假原因' });
+    }
     const ids = [...new Set(pairs.map((p) => p.id))];
     const owned = await db
       .prepare('SELECT id FROM class_subjects WHERE teacher_id = ? AND id = ANY(?::int[])')
@@ -140,9 +145,9 @@ router.post(
     const uniq = [...new Map(pairs.map((p) => [`${p.id}|${p.date}`, p])).values()];
     if (action === 'add') {
       await db.insertMany(
-        'INSERT INTO holidays (class_subject_id, date, created_by)',
-        uniq.map((p) => [p.id, p.date, req.user.id]),
-        'ON CONFLICT (class_subject_id, date) DO NOTHING'
+        'INSERT INTO holidays (class_subject_id, date, created_by, reason)',
+        uniq.map((p) => [p.id, p.date, req.user.id, reason]),
+        'ON CONFLICT (class_subject_id, date) DO UPDATE SET reason = excluded.reason'
       );
     } else {
       await db

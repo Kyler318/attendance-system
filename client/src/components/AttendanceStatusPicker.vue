@@ -25,7 +25,7 @@ function tone(status) {
 </script>
 
 <template>
-  <div class="status-picker" role="radiogroup" aria-label="出席狀態">
+  <div class="status-picker" :class="{ grid: options.length > 4 }" role="radiogroup" aria-label="出席狀態">
     <button
       v-for="opt in options"
       :key="opt.status"
@@ -47,6 +47,12 @@ function tone(status) {
   gap: 4px;
   flex-wrap: nowrap;
 }
+.status-picker.grid {
+  /* 連續兩節有 6 個狀態:排成兩行三個,唔使成個表格打橫拉 */
+  display: inline-grid;
+  grid-template-columns: repeat(3, auto);
+}
+.grid .chip { padding: 3px 9px; min-height: 30px; }
 .chip {
   min-height: 34px;
   padding: 4px 11px;

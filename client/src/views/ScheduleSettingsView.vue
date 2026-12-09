@@ -123,6 +123,15 @@ const attributes = computed(() => [
 
 const columns = ref(window.matchMedia('(min-width: 760px)').matches ? 2 : 1);
 
+// 放假原因(必揀):專題活動日 / 天氣原因 / 學校假期
+const REASONS = [
+  { key: 'activity', label: '專題活動日' },
+  { key: 'weather', label: '天氣原因' },
+  { key: 'school', label: '學校假期' },
+];
+const reasonLabel = (k) => REASONS.find((r) => r.key === k)?.label || '未註明原因';
+const reason = ref('');
+
 const saving = ref(false);
 const msg = ref('');
 const err = ref('');
@@ -130,6 +139,7 @@ async function applyHoliday(action) {
   msg.value = '';
   err.value = '';
   if (!selectedDates.value.length) return (err.value = '請先喺日曆揀日子');
+  if (action === 'add' && !reason.value) return (err.value = '請揀放假原因');
   let body;
   let count;
   if (mode.value === 'custom') {
@@ -147,10 +157,11 @@ async function applyHoliday(action) {
   }
   saving.value = true;
   try {
+    if (action === 'add') body.reason = reason.value;
     await http.post('/teacher/holidays', body);
     msg.value =
       action === 'add'
-        ? `已設為放假:${selectedDates.value.length} 日,共 ${count} 堂`
+        ? `已設為放假(${reasonLabel(reason.value)}):${selectedDates.value.length} 日,共 ${count} 堂`
         : `已取消 ${selectedDates.value.length} 日嘅放假`;
     selectedDates.value = [];
     const { data } = await http.get('/teacher/holidays');
@@ -169,10 +180,13 @@ const grouped = computed(() => {
   const map = new Map();
   for (const h of holidays.value) {
     if (!showPast.value && h.date < today) continue;
-    if (!map.has(h.date)) map.set(h.date, []);
-    map.get(h.date).push(h.class_subject_id);
+    if (!map.has(h.date)) map.set(h.date, { ids: [], reasons: new Set() });
+    map.get(h.date).ids.push(h.class_subject_id);
+    map.get(h.date).reasons.add(h.reason || '');
   }
-  return [...map].sort(([a], [b]) => (a < b ? -1 : 1));
+  return [...map]
+    .sort(([a], [b]) => (a < b ? -1 : 1))
+    .map(([date, g]) => [date, g.ids, [...g.reasons].map(reasonLabel).join('、')]);
 });
 const pastCount = computed(() => new Set(holidays.value.filter((h) => h.date < today).map((h) => h.date)).size);
 async function removeOne(date, csId) {
@@ -287,6 +301,14 @@ async function removeOne(date, csId) {
               </div>
             </div>
 
+            <div class="side-block">
+              <div class="side-head"><span class="label">放假原因</span></div>
+              <div class="segmented reason-switch" role="radiogroup" aria-label="放假原因">
+                <button v-for="r in REASONS" :key="r.key" type="button" role="radio" :aria-checked="reason === r.key" :class="{ active: reason === r.key }" @click="reason = r.key">{{ r.label }}</button>
+              </div>
+              <p class="muted small">匯出 Excel 時,放假嗰日全班寫「豁」。</p>
+            </div>
+
             <div v-if="mode === 'auto' && noWeekdaySubjects.length" class="info-box small-box">
               未設上課日:{{ noWeekdaySubjects.map(csLabel).join('、') }}。呢啲科目唔會自動放假,請喺上面「科目設定」揀星期幾上堂。
             </div>
@@ -305,8 +327,9 @@ async function removeOne(date, csId) {
         </div>
         <p v-if="!grouped.length" class="muted small">暫時未有{{ showPast ? '' : '之後嘅' }}放假日子。</p>
         <ul v-else class="hol-list">
-          <li v-for="[date, ids] in grouped" :key="date">
+          <li v-for="[date, ids, why] in grouped" :key="date">
             <span class="hol-date num">{{ dayMonthWeek(date) }}</span>
+            <span class="reason-tag">{{ why }}</span>
             <span class="hol-subjects">
               <span v-for="id in ids" :key="id" class="badge neutral">
                 {{ csById.get(id) ? csLabel(csById.get(id)) : '已刪除科目' }}
@@ -357,6 +380,9 @@ async function removeOne(date, csId) {
 .hol-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
 .hol-list li { display: flex; gap: 14px; padding: 8px 4px; border-top: 1px solid var(--border); align-items: baseline; }
 .hol-date { min-width: 92px; font-weight: 700; }
+.reason-tag { flex-shrink: 0; font-size: 12px; padding: 2px 8px; border-radius: 999px; background: var(--accent-bg); color: var(--accent); font-weight: 600; }
+.reason-switch { width: 100%; }
+.reason-switch button { flex: 1; font-size: 13px; padding-left: 4px; padding-right: 4px; }
 .hol-subjects { display: flex; flex-wrap: wrap; gap: 6px; }
 .hol-subjects .badge { gap: 2px; }
 

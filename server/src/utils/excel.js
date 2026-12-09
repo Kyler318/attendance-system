@@ -70,6 +70,12 @@ async function parseRosterWorkbookSheets(buffer) {
 // attendanceDates / performanceDates / lessonDates: 各自獨立、已排序嘅日期字串陣列 (YYYY-MM-DD)
 //   (出席、表現、堂課三組唔一定同一組日期,所以分開計,對應範本入面三組唔同闊度嘅日期欄)
 const EXEMPT_MARK = '豁';
+const HOLIDAY_REASON_LABEL = { activity: '專題活動日', weather: '天氣原因', school: '學校假期' };
+
+// 澳門 / 香港時間嘅今日(伺服器喺 UTC 都唔會計錯日)
+function localToday() {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Macau' }).format(new Date());
+}
 const SCORE_COL_WIDTH = 4.6;
 
 // 任何舊格式嘅日期 -> '25/3'(日/月,唔補零)
@@ -100,6 +106,49 @@ function sanitizeSheetName(name) {
   return cleaned || '工作表';
 }
 
+// 日期欄唔夠就擴展範本:喺每組「平均分」欄前面插入欄。回傳擴展後嘅欄位置
+function expandTemplateColumns(sheet, counts) {
+  const L = { ...TEMPLATE_LAYOUT };
+  const groups = [
+    { key: 'lesson', start: 'lessonStart', avg: 'lessonAvgCol' },
+    { key: 'performance', start: 'performanceStart', avg: 'performanceAvgCol' },
+    { key: 'attendance', start: 'attendanceStart', avg: 'attendanceAvgCol' },
+  ];
+  const extras = groups.map((g) => Math.max(0, (counts[g.key] || 0) - (L[g.avg] - L[g.start])));
+  if (extras.every((n) => n === 0)) return L;
+
+  // 標題列(第 3~4 行)嘅合併格 exceljs 插欄時唔會跟住移,先拆開,插完再按新位置合併返
+  const mergedCols = [L.attendanceAvgCol, L.performanceAvgCol, L.lessonAvgCol, L.testCol];
+  for (const c of mergedCols) sheet.unMergeCells(3, c, 4, c);
+
+  const lastRow = TEMPLATE_LAYOUT.headerRows + TEMPLATE_LAYOUT.templateStudentRows;
+  groups.forEach((g, i) => {
+    const n = extras[i];
+    if (!n) return;
+    const at = L[g.avg];
+    const srcCol = at - 1;
+    const width = sheet.getColumn(srcCol).width;
+    sheet.spliceColumns(at, 0, ...Array.from({ length: n }, () => []));
+    for (let k = 0; k < n; k += 1) {
+      const c = at + k;
+      sheet.getColumn(c).width = width;
+      for (let r = 1; r <= lastRow; r += 1) {
+        const src = sheet.getCell(r, srcCol);
+        sheet.getCell(r, c).style = { ...src.style };
+      }
+    }
+    // 呢組之後嘅欄全部向右移 n 格
+    for (const key of Object.keys(L)) {
+      if (key.endsWith('Col') || key.endsWith('Start')) {
+        if (L[key] >= at) L[key] += n;
+      }
+    }
+  });
+
+  for (const c of [L.attendanceAvgCol, L.performanceAvgCol, L.lessonAvgCol, L.testCol]) sheet.mergeCells(3, c, 4, c);
+  return L;
+}
+
 async function buildClassExportWorkbook({
   className,
   subjectName,
@@ -113,47 +162,48 @@ async function buildClassExportWorkbook({
   lessonScoreMap,
   exemptMap,
   tests,
+  holidays,
   maxSeatNo,
+  today,
 }) {
-  exemptMap = exemptMap || new Map();
+  exemptMap = new Map(exemptMap || []);
   attendanceDates = attendanceDates || [];
   performanceDates = performanceDates || [];
   lessonDates = lessonDates || [];
 
-  const {
-    headerRows,
-    templateStudentRows,
-    attendanceStart,
-    attendanceAvgCol,
-    performanceStart,
-    performanceAvgCol,
-    lessonStart,
-    lessonAvgCol,
-    testCol,
-  } = TEMPLATE_LAYOUT;
+  // 放假日子:匯出時三組都加返嗰日,全班寫「豁」。已經有點名記錄嘅日子(即係最後有上堂)唔當放假;
+  // 未到嘅放假日子唔加,免得學期中途匯出多咗一堆空欄
+  const holidayReason = new Map();
+  const cutoff = today || localToday();
+  const recorded = new Set(attendanceDates);
+  for (const h of holidays || []) {
+    if (h.date > cutoff || recorded.has(h.date)) continue;
+    holidayReason.set(h.date, h.reason);
+    exemptMap.set(h.date, new Set(students.map((s) => s.id)));
+  }
+  if (holidayReason.size) {
+    const withHolidays = (list) => Array.from(new Set([...list, ...holidayReason.keys()])).sort();
+    attendanceDates = withHolidays(attendanceDates);
+    performanceDates = withHolidays(performanceDates);
+    lessonDates = withHolidays(lessonDates);
+  }
 
-  // 範本嘅日期欄數量係固定嘅(出席16欄/表現23欄/堂課17欄),如果實際記錄嘅日期多過範本容量,
-  // 冇位擺,寧願報錯提醒管理員,都好過靜靜雞截斷資料或者整壞份範本嘅版面。
-  const capacityOf = (avgCol, startCol) => avgCol - startCol;
-  const overflow = [];
-  if (attendanceDates.length > capacityOf(attendanceAvgCol, attendanceStart)) {
-    overflow.push(`出席分(${attendanceDates.length}/${capacityOf(attendanceAvgCol, attendanceStart)} 格)`);
-  }
-  if (performanceDates.length > capacityOf(performanceAvgCol, performanceStart)) {
-    overflow.push(`表現分(${performanceDates.length}/${capacityOf(performanceAvgCol, performanceStart)} 格)`);
-  }
-  if (lessonDates.length > capacityOf(lessonAvgCol, lessonStart)) {
-    overflow.push(`堂課分(${lessonDates.length}/${capacityOf(lessonAvgCol, lessonStart)} 格)`);
-  }
-  if (overflow.length > 0) {
-    throw new Error(`記錄日期數量超過範本欄位上限,請聯絡管理員擴充範本:${overflow.join('、')}`);
-  }
+  const { headerRows, templateStudentRows } = TEMPLATE_LAYOUT;
 
   // 每次都由乾淨嘅範本檔案讀入,咁先至保證版面、字型、公式、邊框、凍結窗格等完全同原檔一樣
   const workbook = new ExcelJS.Workbook();
   await workbook.xlsx.readFile(TEMPLATE_PATH);
   const sheet = workbook.worksheets[0];
   sheet.name = sanitizeSheetName(className);
+
+  // 範本嘅日期欄數量係固定嘅(出席16欄/表現23欄/堂課17欄)。日期多過範本容量就喺「平均分」欄前面
+  // 插入新欄,樣式複製返隔籬嗰欄,其他欄位(平均分、測驗)自動向右移。由右邊嗰組開始插,左邊嘅欄號先唔會變。
+  const layout = expandTemplateColumns(sheet, {
+    attendance: attendanceDates.length,
+    performance: performanceDates.length,
+    lesson: lessonDates.length,
+  });
+  const { attendanceStart, attendanceAvgCol, performanceStart, performanceAvgCol, lessonStart, lessonAvgCol, testCol } = layout;
 
   // Row 2: 班級 / 科目 / 導師 (「科目:」「導師:」呢兩個標籤範本已經有,只填返數值)
   sheet.getCell(2, 1).value = `班級:${className}`;
@@ -188,6 +238,7 @@ async function buildClassExportWorkbook({
       const d = dateList[c - startCol];
       cell.value = d ? formatDayMonth(d) : null;
       fitCell(cell, '@');
+      if (d && holidayReason.has(d)) cell.note = `放假:${HOLIDAY_REASON_LABEL[holidayReason.get(d)] || '放假'}`;
     }
   };
   writeDates(attendanceStart, attendanceAvgCol - 1, attendanceDates);

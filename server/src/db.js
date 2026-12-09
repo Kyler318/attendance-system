@@ -250,6 +250,8 @@ function init() {
       await pool.query('ALTER TABLE test_scores ADD COLUMN IF NOT EXISTS corrected BOOLEAN NOT NULL DEFAULT false');
       // 未測驗:score 留 NULL,唔計平均
       await pool.query('ALTER TABLE test_scores ADD COLUMN IF NOT EXISTS untested BOOLEAN NOT NULL DEFAULT false');
+      // 放假原因:activity 專題活動日 / weather 天氣原因 / school 學校假期
+      await pool.query('ALTER TABLE holidays ADD COLUMN IF NOT EXISTS reason TEXT');
       await pool.query('ALTER TABLE test_scores ALTER COLUMN score DROP NOT NULL');
       await pool.query(
         'CREATE UNIQUE INDEX IF NOT EXISTS lesson_sessions_cs_date_type_key ON lesson_sessions (class_subject_id, date, session_type)'

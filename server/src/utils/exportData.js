@@ -66,6 +66,10 @@ async function gatherClassExportData(classSubject) {
     return map;
   };
 
+  const holidays = await db
+    .prepare('SELECT date, reason FROM holidays WHERE class_subject_id = ? ORDER BY date')
+    .all(classSubject.id);
+
   const testsRaw = await db.prepare('SELECT * FROM tests WHERE class_subject_id = ? ORDER BY date, id').all(classSubject.id);
   // 所有大測分數一句攞晒,唔再逐個測驗查一次
   const allScores = testsRaw.length
@@ -97,6 +101,7 @@ async function gatherClassExportData(classSubject) {
     lessonScoreMap: toMap(lessonScoreRows),
     exemptMap,
     tests,
+    holidays: holidays.map((r) => ({ date: r.date, reason: r.reason || null })),
     maxSeatNo: Number(maxSeatRow?.m) || 0,
   };
 }
@@ -120,6 +125,7 @@ async function buildRecordsPayload(classSubject) {
     performance: mapToObj(data.performanceMap),
     lessonScore: mapToObj(data.lessonScoreMap),
     exempt: Object.fromEntries(Array.from(data.exemptMap, ([d, ids]) => [d, Array.from(ids)])),
+    holidays: data.holidays,
     tests: data.tests.map((t) => ({ id: t.id, name: t.name, date: t.date, kind: t.kind, scores: Object.fromEntries(t.scores.entries()), untested: t.untested })),
   };
 }
