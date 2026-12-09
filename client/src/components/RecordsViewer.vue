@@ -30,6 +30,7 @@ const views = [
   { key: 'performance', label: '表現', icon: 'award' },
   { key: 'lessonScore', label: '堂課', icon: 'book' },
   { key: 'tests', label: '大測 / 小測', icon: 'file' },
+  { key: 'charts', label: '圖表', icon: 'chart' },
 ];
 
 // 下拉選單按班級分組,方便搵
@@ -250,6 +251,83 @@ function cellText(cat, v) {
   return v;
 }
 
+// ---- 圖表 ----
+// A:各項全班平均 vs 合格線(子彈圖)
+const chartItems = computed(() => {
+  if (!overall.value) return [];
+  const all = data.value.students;
+  const quiz = avg(quizTests.value.flatMap((t) => all.map((s) => scoreOf(t, s.id))));
+  const v = { att: overall.value.att, lesson: overall.value.lesson, perf: overall.value.perf, test: overall.value.test, quiz };
+  return Object.keys(WEIGHTS).map((k) => ({ key: k, label: WEIGHT_LABELS[k], weight: WEIGHTS[k], value: v[k] }));
+});
+const weakest = computed(() => {
+  const list = chartItems.value.filter((i) => i.value !== null);
+  return list.length ? list.reduce((a, b) => (b.value < a.value ? b : a)) : null;
+});
+// B:平時分排名(由高至低,未有分數排最尾)
+const failOnly = ref(false);
+const rankRows = computed(() => {
+  if (!data.value) return [];
+  const rows = data.value.students.map((s) => ({ ...s, ...withUsual(studentStats(s)) }));
+  rows.sort((a, b) => (b.usual ?? -1) - (a.usual ?? -1) || a.seatNo - b.seatNo);
+  return failOnly.value ? rows.filter((r) => r.usual !== null && r.usual < passMark.value) : rows;
+});
+const usualStats = computed(() => {
+  const rows = data.value ? data.value.students.map((s) => withUsual(studentStats(s)).usual).filter((u) => u !== null) : [];
+  const pass = rows.filter((u) => u >= passMark.value).length;
+  return { counted: rows.length, pass, fail: rows.length - pass, rate: rows.length ? Math.round((pass / rows.length) * 100) : null };
+});
+// I:出席日曆熱圖(每日全班出席率;遲到都算出席,豁免唔計)
+function attRate(d) {
+  const names = [];
+  let present = 0;
+  let total = 0;
+  for (const s of data.value.students) {
+    const v = val('attendance', d, s.id);
+    if (v === null) continue;
+    total++;
+    if (v > 0) present++;
+    else names.push(s.name);
+  }
+  return total ? { rate: Math.round((present / total) * 100), present, total, absent: names } : null;
+}
+function rateTone(r) {
+  if (!r) return 'none';
+  if (r.rate >= 95) return 'r4';
+  if (r.rate >= 85) return 'r3';
+  if (r.rate >= 70) return 'r2';
+  return 'r1';
+}
+const calMonths = computed(() => {
+  if (!data.value) return [];
+  const byMonth = new Map();
+  for (const d of dates.value) {
+    const key = String(d).slice(0, 7);
+    if (!byMonth.has(key)) byMonth.set(key, new Map());
+    byMonth.get(key).set(Number(String(d).slice(8, 10)), attRate(d));
+  }
+  return [...byMonth.keys()].sort().map((key) => {
+    const [y, m] = key.split('-').map(Number);
+    const offset = (new Date(y, m - 1, 1).getDay() + 6) % 7; // 星期一開頭
+    const count = new Date(y, m, 0).getDate();
+    const recs = byMonth.get(key);
+    const days = Array.from({ length: count }, (_, i) => {
+      const day = i + 1;
+      const has = recs.has(day);
+      const r = has ? recs.get(day) : null;
+      const label = `${day}/${m}(${WEEK[new Date(y, m - 1, day).getDay()]})`;
+      let title = `${label} 冇記錄`;
+      if (has && !r) title = `${label} 未點名`;
+      if (r) title = `${label} 出席率 ${r.rate}%(${r.present}/${r.total})${r.absent.length ? '\n缺席:' + r.absent.join('、') : ''}`;
+      return { day, has, r, tone: has ? rateTone(r) : 'off', title };
+    });
+    return { key, label: monthLabel(key), offset, days };
+  });
+});
+const lowDays = computed(() =>
+  calMonths.value.flatMap((m) => m.days.filter((d) => d.r && d.r.rate < 70).map((d) => ({ ...d, month: m.key })))
+);
+
 const isEmpty = computed(() => data.value && data.value.dates.length === 0 && data.value.tests.length === 0);
 </script>
 
@@ -374,6 +452,78 @@ const isEmpty = computed(() => data.value && data.value.dates.length === 0 && da
           平時分 = 出席 20% + 堂課 25% + 課堂表現 20% + 大測 20% + 小測 15%;總成績 = 平時分 × 70% + 考試 × 30%。
           有 <b>*</b> 嘅學生有啲項目未有記錄,呢啲項目唔計,其餘項目按比例計(滑鼠移到 * 睇係邊項)。
         </p>
+
+        <!-- 圖表 -->
+        <div v-else-if="view === 'charts'" class="charts">
+          <section class="chart-card">
+            <header class="chart-h">
+              <h3>各項全班平均</h3>
+              <span class="muted">短過合格線(黑線)嘅項目要留意<template v-if="weakest">;最弱:<b class="weak">{{ weakest.label }} {{ weakest.value }}</b></template></span>
+            </header>
+            <div class="bullets">
+              <div v-for="it in chartItems" :key="it.key" class="bl">
+                <span class="bl-label">{{ it.label }}<small>佔 {{ it.weight }}%</small></span>
+                <div class="bl-track" :style="{ '--p': passMark + '%' }" :title="`${it.label}全班平均 ${fmt(it.value)}`">
+                  <div v-if="it.value !== null" class="bl-bar" :class="{ bad: it.value < passMark }" :style="{ width: it.value + '%' }" />
+                  <div class="bl-mark" />
+                </div>
+                <span class="bl-val num" :class="{ bad: it.value !== null && it.value < passMark }">{{ fmt(it.value) }}</span>
+              </div>
+            </div>
+            <div class="mini-kpis">
+              <div><span class="muted">平時分合格率</span><b class="num">{{ usualStats.rate === null ? '—' : usualStats.rate + '%' }}</b><small class="muted">{{ usualStats.pass }} / {{ usualStats.counted }} 人</small></div>
+              <div><span class="muted">平時分唔合格</span><b class="num" :class="{ weak: usualStats.fail }">{{ usualStats.fail }}</b><small class="muted">人要跟進</small></div>
+              <div class="chart-legend muted"><span><i class="sw-bar" />全班平均</span><span><i class="sw-bad" />唔合格範圍</span><span><i class="sw-line" />合格線 {{ passMark }}</span></div>
+            </div>
+          </section>
+
+          <section class="chart-card">
+            <header class="chart-h">
+              <h3>平時分排名</h3>
+              <span class="muted">由高至低,紅色係唔合格</span>
+              <label class="fail-only"><input v-model="failOnly" type="checkbox" />只睇唔合格</label>
+            </header>
+            <p v-if="rankRows.length === 0" class="muted pad">{{ failOnly ? '冇唔合格嘅學生' : '未有學生' }}</p>
+            <ol v-else class="rank">
+              <li v-for="(r, i) in rankRows" :key="r.id" :title="r.missing.length && r.usual !== null ? '未有' + r.missing.map((k) => WEIGHT_LABELS[k]).join('、') + '記錄,其餘按比例計' : undefined">
+                <span class="rk num">{{ r.usual === null ? '' : i + 1 }}</span>
+                <span class="rk-name"><span class="num seat-no">{{ r.seatNo }}</span>{{ r.name }}</span>
+                <div class="rk-track" :style="{ '--p': passMark + '%' }">
+                  <div v-if="r.usual !== null" class="rk-bar" :class="{ bad: r.usual < passMark }" :style="{ width: r.usual + '%' }" />
+                  <div class="rk-mark" />
+                </div>
+                <span class="rk-val num" :class="{ bad: r.usual !== null && r.usual < passMark }">{{ r.usual === null ? '未有' : r.usual }}<sup v-if="r.missing.length && r.usual !== null">*</sup></span>
+              </li>
+            </ol>
+          </section>
+
+          <section class="chart-card wide">
+            <header class="chart-h">
+              <h3>出席日曆</h3>
+              <span class="muted">每日全班出席率(遲到算出席,豁免唔計);滑鼠移到格仔睇邊個缺席</span>
+            </header>
+            <p v-if="calMonths.length === 0" class="muted pad">未有點名記錄。</p>
+            <div v-else class="cal-months">
+              <div v-for="m in calMonths" :key="m.key" class="cal-m">
+                <div class="cal-title">{{ m.label }}</div>
+                <div class="cal-grid">
+                  <span v-for="w in ['一', '二', '三', '四', '五', '六', '日']" :key="w" class="cal-wd">{{ w }}</span>
+                  <span v-for="n in m.offset" :key="'o' + n" />
+                  <span v-for="d in m.days" :key="d.day" class="cal-d" :class="d.tone" :title="d.title">
+                    {{ d.day }}<small v-if="d.r" class="num">{{ d.r.rate }}%</small>
+                  </span>
+                </div>
+              </div>
+            </div>
+            <div class="chart-legend muted">
+              <span><i class="cal-sw r4" />95% 或以上</span><span><i class="cal-sw r3" />85–94%</span><span><i class="cal-sw r2" />70–84%</span><span><i class="cal-sw r1" />低過 70%</span><span><i class="cal-sw off" />冇記錄</span>
+            </div>
+            <p v-if="lowDays.length" class="low-days">
+              <AppIcon name="alert" size="sm" />出席率低過 70% 嘅日子:
+              <span v-for="d in lowDays" :key="d.month + d.day" class="low-chip" :title="d.title">{{ d.day }}/{{ Number(d.month.slice(5)) }} · {{ d.r.rate }}%</span>
+            </p>
+          </section>
+        </div>
 
         <!-- 測驗 -->
         <div v-else-if="view === 'tests'" class="table-wrap">
@@ -551,4 +701,56 @@ tfoot .sticky { background: var(--surface-2); }
   .stat-val { font-size: 19px; }
 }
 .cell.untested { color: var(--text-faint); background: var(--surface-2); font-size: 12px; font-family: inherit; }
+/* ---- 圖表 ---- */
+.charts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; padding: 4px 0 8px; }
+.chart-card { border: 1px solid var(--border); border-radius: 12px; padding: 16px 18px; background: #fff; display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.chart-card.wide { grid-column: 1 / -1; }
+.chart-h { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
+.chart-h h3 { margin: 0; font-size: 16px; }
+.chart-h .muted { font-size: 13px; }
+.weak { color: var(--danger); }
+.bullets { display: flex; flex-direction: column; gap: 12px; }
+.bl { display: grid; grid-template-columns: 56px minmax(0, 1fr) 48px; align-items: center; gap: 10px; }
+.bl-label { font-size: 14px; display: flex; flex-direction: column; line-height: 1.25; }
+.bl-label small { color: var(--text-faint); font-size: 11.5px; }
+.bl-track, .rk-track { position: relative; height: 22px; border-radius: 6px; background: linear-gradient(90deg, var(--danger-bg) 0 var(--p), var(--surface-2) var(--p) 100%); }
+.bl-bar { position: absolute; left: 0; top: 6px; height: 10px; border-radius: 0 5px 5px 0; background: var(--primary); transition: width .4s var(--ease); }
+.bl-mark, .rk-mark { position: absolute; top: 0; bottom: 0; left: var(--p); width: 2px; background: var(--text); }
+.bl-val, .rk-val { text-align: right; font-weight: 600; font-size: 14px; }
+.bl-bar.bad, .rk-bar.bad { background: var(--danger); }
+.bl-val.bad, .rk-val.bad { color: var(--danger); }
+.mini-kpis { display: flex; flex-wrap: wrap; gap: 10px 22px; align-items: flex-end; border-top: 1px dashed var(--border); padding-top: 12px; }
+.mini-kpis > div:not(.chart-legend) { display: flex; flex-direction: column; font-size: 12.5px; }
+.mini-kpis b { font-size: 22px; line-height: 1.2; }
+.chart-legend { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 12.5px; margin-left: auto; }
+.chart-legend span { display: inline-flex; align-items: center; gap: 5px; }
+.sw-bar, .sw-bad, .sw-line { display: inline-block; width: 12px; height: 12px; border-radius: 3px; }
+.sw-bar { background: var(--primary); }
+.sw-bad { background: var(--danger-bg); border: 1px solid var(--danger-border); }
+.sw-line { width: 2px; height: 14px; background: var(--text); border-radius: 0; }
+.fail-only { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text-dim); cursor: pointer; }
+.rank { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 5px; max-height: 420px; overflow-y: auto; padding-right: 4px; }
+.rank li { display: grid; grid-template-columns: 22px 92px minmax(0, 1fr) 50px; align-items: center; gap: 8px; font-size: 13.5px; }
+.rk { color: var(--text-faint); font-size: 12px; text-align: right; }
+.rk-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.seat-no { color: var(--text-faint); font-size: 12px; margin-right: 5px; }
+.rk-track { height: 16px; border-radius: 4px; }
+.rk-bar { position: absolute; left: 0; top: 3px; height: 10px; border-radius: 0 5px 5px 0; background: var(--primary); }
+.rk-val sup { color: var(--text-faint); }
+.cal-months { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 18px 22px; }
+.cal-title { font-weight: 600; font-size: 14px; margin-bottom: 6px; }
+.cal-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 3px; }
+.cal-wd { font-size: 11.5px; color: var(--text-faint); text-align: center; }
+.cal-d { aspect-ratio: 1; border-radius: 6px; display: flex; flex-direction: column; align-items: center; justify-content: center; font-size: 12px; line-height: 1.1; background: #f6f8f8; color: var(--text-faint); cursor: default; }
+.cal-d small { font-size: 10px; opacity: .9; }
+.cal-d.none { background: #fff; box-shadow: inset 0 0 0 1.5px var(--border-strong); color: var(--text-dim); }
+.cal-d.r4, .cal-sw.r4 { background: #0f766e; color: #fff; }
+.cal-d.r3, .cal-sw.r3 { background: #4fa89c; color: #fff; }
+.cal-d.r2, .cal-sw.r2 { background: #a7d7cf; color: var(--text); }
+.cal-d.r1, .cal-sw.r1 { background: #f3b0b0; color: #7f1d1d; }
+.cal-sw { display: inline-block; width: 12px; height: 12px; border-radius: 3px; }
+.cal-sw.off { background: #f6f8f8; border: 1px solid var(--border); }
+.low-days { margin: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 13px; color: var(--text-dim); }
+.low-chip { background: var(--danger-bg); color: var(--danger-dark); border-radius: 999px; padding: 1px 9px; font-size: 12.5px; }
+@media (max-width: 860px) { .charts { grid-template-columns: 1fr; } }
 </style>
