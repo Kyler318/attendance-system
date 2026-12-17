@@ -188,6 +188,9 @@ async function transferStudent(classId) {
         ? `會一齊搬過去嘅記錄:${plan.moved.map((m) => `${m.subject}(${m.records} 項)`).join('、')}`
         : '呢個學生喺原班未有任何記錄。'
     );
+    if (plan.replaced) {
+      lines.push(`學號 ${plan.seatNo} 原本係已刪除學生「${plan.replaced}」嘅,會由「${student.name}」頂替呢個學號同位置(「${plan.replaced}」嘅舊記錄會保留)。`);
+    }
     if (plan.unmatched.length) {
       lines.push(
         `⚠ 目標班級冇開以下科目,呢啲記錄搬唔到,會留喺原班(唔會刪除,但唔會再喺匯出出現):` +

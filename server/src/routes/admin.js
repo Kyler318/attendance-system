@@ -315,17 +315,21 @@ router.post(
       // 包埋已刪除學生嘅學號一齊計,避免撞到佢哋(佢哋仲有歷史記錄,唔可以覆蓋)
       const row = await db.prepare('SELECT COALESCE(MAX(seat_no), 0) AS m FROM students WHERE class_id = ?').get(target.id);
       seatNo = row.m + 1;
-    } else {
-      const taken = await db.prepare('SELECT name, active FROM students WHERE class_id = ? AND seat_no = ?').get(target.id, seatNo);
-      if (taken) {
+    }
+    // 學號被已刪除嘅學生佔住:可以直接頂替佢個學號同位置(佢嘅歷史記錄保留,只係搬去一個內部學號)
+    let replaced = null;
+    if (seatNo !== null) {
+      const taken = await db.prepare('SELECT id, name, active FROM students WHERE class_id = ? AND seat_no = ?').get(target.id, seatNo);
+      if (taken && taken.active) {
         return res.status(409).json({
-          error: `目標班級學號 ${seatNo} 已經${taken.active ? `有學生「${taken.name}」` : '被已刪除嘅學生用咗'},請揀第二個學號或者留空自動排`,
+          error: `目標班級學號 ${seatNo} 已經有學生「${taken.name}」,請揀第二個學號或者留空自動排`,
         });
       }
+      if (taken) replaced = taken;
     }
 
     const plan = await studentTransferPlan(student, target.id);
-    const summary = { targetClass: target.name, seatNo, moved: plan.moved, unmatched: plan.unmatched };
+    const summary = { targetClass: target.name, seatNo, moved: plan.moved, unmatched: plan.unmatched, replaced: replaced ? replaced.name : null };
     if (req.body?.dryRun) return res.json({ dryRun: true, ...summary });
 
     const tx = db.transaction(async () => {
@@ -385,6 +389,10 @@ router.post(
         }
       }
 
+      if (replaced) {
+        // 已刪除學生讓出學號:用負數(-id)做內部學號,一定唔會撞,亦唔會喺花名冊 / 匯出出現
+        await db.prepare('UPDATE students SET seat_no = ? WHERE id = ? AND active = 0').run(-replaced.id, replaced.id);
+      }
       await db.prepare('UPDATE students SET class_id = ?, seat_no = ? WHERE id = ?').run(target.id, seatNo, student.id);
     });
     await tx();
